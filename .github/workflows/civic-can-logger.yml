@@ -2,7 +2,7 @@ name: Civic CAN Logger test
 on:
   push:
     branches: [civic-can-logger-build]
-    paths: ['civic-can-logger/**']
+    paths: ['civic-can-logger/app/src/main/java/**']
 permissions:
   contents: read
 jobs:
