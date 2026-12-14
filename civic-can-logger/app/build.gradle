@@ -1,0 +1,7 @@
+plugins { id 'com.android.application' }
+android {
+ namespace 'ru.civiccan.logger'
+ compileSdk 34
+ defaultConfig { applicationId 'ru.civiccan.logger'; minSdk 23; targetSdk 32; versionCode 3; versionName '0.3-test' }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+}
