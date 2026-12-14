@@ -2,7 +2,7 @@ name: Civic CAN Logger test
 on:
   push:
     branches: [civic-can-logger-build]
-    paths: ['civic-can-logger/app/src/main/java/**']
+    paths: ['civic-can-logger/**', '.github/workflows/civic-can-logger.yml']
 permissions:
   contents: read
 jobs:
@@ -17,8 +17,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+      - name: Use preinstalled Android SDK
+        run: |
+          echo "SDK: $ANDROID_HOME"
+          if [ ! -f "$ANDROID_HOME/platforms/android-34/android.jar" ] || [ ! -x "$ANDROID_HOME/build-tools/34.0.0/apksigner" ]; then
+            sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+          fi
       - run: gradle -p civic-can-logger --no-daemon :app:assembleDebug
       - run: |
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose civic-can-logger/app/build/outputs/apk/debug/app-debug.apk
