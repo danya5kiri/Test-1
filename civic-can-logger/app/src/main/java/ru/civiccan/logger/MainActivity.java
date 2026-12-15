@@ -456,22 +456,58 @@ public final class MainActivity extends Activity {
         Integer x=tripValues.get(103),u=tripValues.get(108);
         return recording&&x!=null&&u!=null&&u==0&&x>=0&&x<65535?String.valueOf(x):"—";
     }
-    // Intro is a local visual overlay; the recorder starts immediately underneath it.
+    // Local splash asset and image-derived red particles. No vehicle or network access.
     private final class IntroView extends View {
-        final Paint p=new Paint(3);final long startAt=SystemClock.elapsedRealtime();
-        final Typeface face=Typeface.create("sans-serif-condensed",Typeface.BOLD_ITALIC);
-        final float[] px=new float[180],py=new float[180],vx=new float[180],vy=new float[180];
-        IntroView(){super(MainActivity.this);setClickable(true);setContentDescription("Honda Performance");Random rnd=new Random(14);for(int i=0;i<px.length;i++){px[i]=rnd.nextFloat()*620-310;py[i]=rnd.nextFloat()*112-56;vx[i]=rnd.nextFloat()*350+80;vy[i]=(rnd.nextFloat()-.5f)*250;}}
+        final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+        final long startAt=SystemClock.elapsedRealtime();
+        final Bitmap artwork;
+        final float[] px=new float[720],py=new float[720],vx=new float[720],vy=new float[720],sz=new float[720];
+        final int[] shade=new int[720];
+        int count=0;
+        IntroView(){
+            super(MainActivity.this);setClickable(true);setContentDescription("Honda Performance");
+            Bitmap image=null;
+            try(java.io.InputStream in=getAssets().open("track_intro.webp")){image=BitmapFactory.decodeStream(in);}catch(Exception ignored){}
+            artwork=image;
+            Random rnd=new Random(1512);
+            if(artwork!=null){
+                int w=artwork.getWidth(),h=artwork.getHeight();
+                for(int attempt=0;attempt<18000&&count<px.length;attempt++){
+                    int x=rnd.nextInt(w),y=rnd.nextInt(h),rgb=artwork.getPixel(x,y);
+                    int red=Color.red(rgb),green=Color.green(rgb),blue=Color.blue(rgb);
+                    if(Math.max(red,Math.max(green,blue))<85)continue;
+                    float nx=x/(float)w,ny=y/(float)h;
+                    if(ny<.22f||ny>.76f||nx<.08f||nx>.95f)continue;
+                    int i=count++;px[i]=nx;py[i]=ny;
+                    vx[i]=.20f+rnd.nextFloat()*.85f;vy[i]=(ny-.5f)*.65f+(rnd.nextFloat()-.5f)*.35f;
+                    sz[i]=1+rnd.nextFloat()*4;shade[i]=Color.rgb(235+rnd.nextInt(21),rnd.nextInt(45),20+rnd.nextInt(40));
+                }
+            }
+        }
         @Override protected void onDraw(Canvas c){
-            c.drawColor(0xff000000);float k=Math.min(getWidth()/1000f,getHeight()/480f);if(k<=0)return;c.save();c.translate(getWidth()/2f,getHeight()/2f);c.scale(k,k);
+            c.drawColor(Color.BLACK);
             float t=(SystemClock.elapsedRealtime()-startAt)/1000f;
-            float enter=Math.min(1,t/.35f),d=Math.max(0,Math.min(1,(t-.85f)/.85f));
-            p.setTypeface(face);p.setTextAlign(Paint.Align.CENTER);p.setTextSize(74);p.setColor(0xfff6f7fa);p.setAlpha((int)(255*enter*(1-d)));
-            c.drawText("HONDA",0,-9,p);p.setTextSize(48);p.setColor(0xfffa2944);p.setAlpha((int)(255*enter*(1-d)));c.drawText("PERFORMANCE",0,46,p);
-            p.setColor(0xffed2440);p.setAlpha((int)(255*enter*(1-d)));c.drawRect(-300,74,300,77,p);
-            p.setTextSize(14);p.setColor(0xffbfc3cc);p.setAlpha((int)(255*enter*(1-d)));c.drawText("FK7  /  TRACK TELEMETRY",0,105,p);
-            if(d>0){for(int i=0;i<px.length;i++){float x=px[i]+(px[i]<0?-1:1)*vx[i]*d,y=py[i]+vy[i]*d;p.setColor(i%4==0?0xffffa2aa:0xfff5243e);p.setAlpha((int)(220*Math.sin(Math.PI*d)));c.drawRect(x,y,x+2+8*d,y+1.5f,p);}}
-            c.restore();if(t<1.8f)postInvalidateOnAnimation();else post(()->{if(getParent()==stage){stage.removeView(this);intro=null;}});
+            float enter=Math.min(1,t/.20f),d=Math.max(0,Math.min(1,(t-.90f)/1.0f));
+            float motion=d*d;
+            if(artwork!=null){
+                float scale=Math.min(getWidth()/(float)artwork.getWidth(),getHeight()/(float)artwork.getHeight());
+                float w=artwork.getWidth()*scale,h=artwork.getHeight()*scale,x=(getWidth()-w)/2,y=(getHeight()-h)/2;
+                p.setColor(Color.WHITE);p.setAlpha((int)(255*enter*(1-d)));
+                c.drawBitmap(artwork,null,new RectF(x,y,x+w,y+h),p);
+                if(d>0&&d<1){
+                    for(int i=0;i<count;i++){
+                        float xx=x+w*(px[i]+vx[i]*motion),yy=y+h*(py[i]+vy[i]*motion);
+                        float k=Math.max(.6f,w/1280f),length=k*(sz[i]+20*motion);
+                        p.setColor(shade[i]);p.setAlpha((int)(245*Math.sin(Math.PI*d)));
+                        c.drawRect(xx,yy,xx+length,yy+k*(1+sz[i]*.32f),p);
+                    }
+                }
+            }else{
+                p.setTypeface(Typeface.create("sans-serif-condensed",Typeface.BOLD_ITALIC));p.setTextAlign(Paint.Align.CENTER);p.setTextSize(getWidth()*.075f);
+                p.setColor(0xfff6f7fa);p.setAlpha((int)(255*enter*(1-d)));c.drawText("HONDA",getWidth()/2f,getHeight()*.45f,p);
+                p.setColor(0xfffa2944);p.setAlpha((int)(255*enter*(1-d)));c.drawText("PERFORMANCE",getWidth()/2f,getHeight()*.60f,p);
+            }
+            if(t<1.95f)postInvalidateOnAnimation();else post(()->{if(getParent()==stage){stage.removeView(this);intro=null;}});
         }
     }
     // Render only. All data comes from existing subscriptions or local fuel ledger.
@@ -538,7 +574,7 @@ public final class MainActivity extends Activity {
             poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
             l(c,"HONDA PERFORMANCE",47,30,27,ink,true);l(c,"FK7   /   "+(page==0?"DRIVE":page==1?"TRIP":page==2?"DIAGNOSTICS":"MODULES"),49,46,12,muted,true);
             text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
-            text(c,"1.5.1   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            text(c,"1.5.2   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
             if(page==0){
                 poly(c,panel,72,65,928,65,990,225,928,427,72,427,10,225);
                 line(c,72,65,928,65,edge,1);line(c,928,65,990,225,edge,1);line(c,990,225,928,427,edge,1);line(c,928,427,72,427,edge,1);line(c,72,427,10,225,edge,1);line(c,10,225,72,65,edge,1);
@@ -606,7 +642,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.5.1 Diagnostic Circuit");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.5.2 Diagnostic Circuit");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
