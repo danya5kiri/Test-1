@@ -2,6 +2,6 @@ plugins { id 'com.android.application' }
 android {
  namespace 'ru.civiccan.logger'
  compileSdk 34
- defaultConfig { applicationId 'ru.civiccan.logger.roadlog'; minSdk 23; targetSdk 32; versionCode 5; versionName '0.5-roadlog' }
+ defaultConfig { applicationId 'ru.civiccan.logger.performance'; minSdk 23; targetSdk 32; versionCode 6; versionName '0.6-performance' }
  compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
 }
