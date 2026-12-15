@@ -45,6 +45,8 @@ public final class MainActivity extends Activity {
     private Button menu, theme, fuel, instruments, trip, diagnostics, update;
     private static final int PICK_UPDATE=84;
     private boolean updatePending=false, updateChecking=false;
+    private volatile String cloudStatus="Drive: отключено";
+    private CloudUpload cloud(){return new CloudUpload(getPreferences(MODE_PRIVATE));}
     private int page=0,cockpit=0;
     private Button technical;
     private static final int GPS_SPEED_PERMISSION=73;
@@ -64,6 +66,7 @@ public final class MainActivity extends Activity {
         }
     }
     private double oilRemaining(){return getPreferences(MODE_PRIVATE).getFloat("tech_due_0",58031)-(currentOdoEstimate());}
+    private JSONObject technicalReport()throws JSONException{JSONObject j=new JSONObject();j.put("odometer_estimate_km",currentOdoEstimate());j.put("oil_life_remaining_estimate_km",Math.max(0,oilRemaining()));j.put("oil_source","manual 3300 km at 54731 km; estimate from logged distance");JSONArray rows=new JSONArray();for(int i=0;i<techNames.length;i++){JSONObject q=new JSONObject();q.put("name",techNames[i]);q.put("due_odo_km",getPreferences(MODE_PRIVATE).getFloat("tech_due_"+i,i==0?58031:-1));q.put("note",getPreferences(MODE_PRIVATE).getString("tech_note_"+i,""));rows.put(q);}j.put("entries",rows);return j;}
     private String oilLabel(){return fmt(Math.max(0,oilRemaining()),0)+" км";}
     private String techValue(int i){
         android.content.SharedPreferences pref=getPreferences(MODE_PRIVATE);
@@ -209,6 +212,7 @@ public final class MainActivity extends Activity {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON|WindowManager.LayoutParams.FLAG_FULLSCREEN);
         immersive();
+        cloudStatus=cloud().enabled()?"Drive: автоматическая отправка включена":"Drive: отключено";
         night=getPreferences(MODE_PRIVATE).getBoolean("night",true);cockpit=Math.max(0,Math.min(1,getPreferences(MODE_PRIVATE).getInt("cockpit",0)));
         root=new LinearLayout(this);root.setOrientation(1);
         root.setPadding(dp(6),dp(3),dp(6),dp(3));
@@ -268,7 +272,7 @@ public final class MainActivity extends Activity {
     private void immersive(){getWindow().getDecorView().setSystemUiVisibility(5894);}
     @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)immersive();}
     private void showMenu(){
-        String[] items={"Начать запись","Стоп записи","Сохранить TXT","Статистика поездки","Отметка в журнале","CAN Intelligence","Эталон с приборки","Экспорт APK TEYES","BOOST Finder","Отправить ZIP на почту","Выйти"};
+        String[] items={"Начать запись","Стоп записи","Сохранить TXT","Статистика поездки","Отметка в журнале","CAN Intelligence","Эталон с приборки","Экспорт APK TEYES","BOOST Finder","Отправить ZIP на почту","Автоотправка • Google Drive","Выйти"};
         dialog().setTitle("Журналы • только на стоянке")
           .setMessage(status+"\nСобытий: "+events.get()+" | Пакетов: "+frames.get()+" | Потерь: "+drops.get())
           .setPositiveButton("Закрыть",null)
@@ -283,7 +287,8 @@ public final class MainActivity extends Activity {
               if(i==7)exportSystem();
               if(i==8){try{JSONObject report=boostReport();dialog().setTitle("BOOST Finder • не подтверждено").setMessage("Полей: "+report.getInt("scanned_fields")+" | Кандидатов: "+report.getInt("ranked_fields")+" | Участков роста RPM: "+report.getLong("moving_rpm_rise_samples")+"\nОтчёт сохраняется автоматически при остановке.").setPositiveButton("OK",null).show();}catch(Exception ignored){}}
               if(i==9)chooseBundle();
-              if(i==10)finish();
+              if(i==10)showCloud();
+              if(i==11)finish();
           }).show()).show();
     }
     private void showStats(){
@@ -730,7 +735,7 @@ public final class MainActivity extends Activity {
                 else if(y<294)selectPage(x<345?4:x<670?2:5);
                 else if(x<350)selectPage(6);else Toast.makeText(MainActivity.this,"Модуль пока закрыт",Toast.LENGTH_SHORT).show();
             }else if(page==4&&y>=375){if(x<500)showFuel();else exportFuel();}
-            else if(page==5&&y>=355){if(x<500)chooseBundle();else showMenu();}
+            else if(page==5&&y>=355){if(x<500)chooseBundle();else showCloud();}
             else if(page==6&&y>=375)showCircuit();
             else if(page==7){if(y>=397){if(x<500)editTechOdo();else configureSpeedGps();}else if(y>=220){int i=(int)((x-20)/240)+4*(int)((y-220)/55);if(i>=0&&i<techNames.length)techEdit(i);}else if(y>=76){if(x<360)techEdit(5);else if(x>645)techEdit(6);else techEdit(0);}}
             else if(page==1&&y>=375)selectPage(4);
@@ -799,7 +804,7 @@ public final class MainActivity extends Activity {
                 heading(c,"Logs","Частота CAN-пакетов • текущая сессия",35,82);graph(c,graphCan,35,115,930,147,20,true);
                 rule(c,24,280,976);
                 flatMetric(c,"СОБЫТИЯ",String.valueOf(events.get()),"шт.",35,307);flatMetric(c,"ПАКЕТЫ",String.valueOf(frames.get()),"шт.",340,307);flatMetric(c,"ПОТЕРИ",String.valueOf(drops.get()),"шт.",650,307);
-                action(c,"АРХИВЫ / ПОЧТА",35,414);action(c,"ДЕЙСТВИЯ",675,414);
+                l(c,cloudStatus,35,374,14,muted,false);action(c,"АРХИВЫ / ПОЧТА",35,414);action(c,"CLOUD / DRIVE",675,414);
             }else if(page==6){
                 heading(c,"Circuit",circuitTrack,35,82);route(c,35,120,570,211);
                 flatMetric(c,"BEST LAP",lapLabel(),"экспериментальный замер",675,83);
@@ -1018,7 +1023,7 @@ public final class MainActivity extends Activity {
         ServiceConnection old=connection;boolean wasBound=bound;connection=null;bound=false;
         ipc.execute(()->{unsubscribe();ui.post(()->{
             if(wasBound&&old!=null)try{unbindService(old);}catch(Exception ignored){}
-            if(!disk.isShutdown())disk.execute(()->{drain();close();ui.post(()->{busy=false;status="Запись остановлена: "+reason;if(updatePending){updatePending=false;if(foreground&&!isFinishing()&&!isDestroyed()){if(currentFile!=null&&latestBundle==null){dialog().setTitle("Обновление приостановлено").setMessage("Не удалось создать ZIP. Сохраните журнал перед обновлением.").setPositiveButton("OK",null).show();}else openUpdatePicker();}return;}if((reason.equals("manual")||reason.equals("time_limit"))&&foreground&&!isFinishing()&&!isDestroyed()&&latestBundle!=null)offerBundle(latestBundle);});});
+            if(!disk.isShutdown())disk.execute(()->{drain();close();if("manual".equals(reason)&&latestBundle!=null&&cloud().enabled())sendAfterStop(latestBundle);ui.post(()->{busy=false;status="Запись остановлена: "+reason;if(updatePending){updatePending=false;if(foreground&&!isFinishing()&&!isDestroyed()){if(currentFile!=null&&latestBundle==null){dialog().setTitle("Обновление приостановлено").setMessage("Не удалось создать ZIP. Сохраните журнал перед обновлением.").setPositiveButton("OK",null).show();}else openUpdatePicker();}return;}if((reason.equals("manual")||reason.equals("time_limit"))&&foreground&&!isFinishing()&&!isDestroyed()&&latestBundle!=null)offerBundle(latestBundle);});});
         });});
     }
     private void write(String s)throws IOException{
@@ -1049,6 +1054,52 @@ public final class MainActivity extends Activity {
             try{createBundle(currentFile);}catch(Exception e){android.util.Log.w("HondaPerformance","ZIP creation failed",e);}
         }
     }
+    private boolean networkAvailable(){
+        try{android.net.ConnectivityManager cm=(android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);android.net.NetworkInfo info=cm==null?null:cm.getActiveNetworkInfo();return info!=null&&info.isConnected();}catch(Exception e){return false;}
+    }
+    // Called on disk worker only, after generation invalidation, unsubscribe and local ZIP creation.
+    private void sendAfterStop(File zip){
+        CloudUpload c=cloud();
+        try{if(!c.enabled())return;c.queue(zip.getName());if(!networkAvailable()){cloudStatus="Drive: в очереди, нет сети";return;}
+            if(recording)return;cloudStatus="Drive: отправка…";status="Отправка архива…";c.upload(zip);cloudStatus="Drive: архив подтверждён";
+        }catch(Exception e){cloudStatus="Drive: архив локально, отправка не подтверждена";}
+    }
+    private void showCloud(){
+        if(recording||busy){Toast.makeText(this,"Сначала нажмите STOP; настройка только на стоянке",Toast.LENGTH_LONG).show();return;}
+        CloudUpload c=cloud();
+        String[] actions={"Настроить URL и токен","Проверить авторизацию / включить","Повторить отправку очереди","Выключить автоотправку"};
+        dialog().setTitle("CLOUD • Google Drive").setMessage(cloudStatus+"\nВ очереди: "+c.pending().size()+"\nZIP включает CAN, историю заправок, технические записи и координаты только если записан CIRCUIT. Отправка после STOP.").setNegativeButton("Закрыть",null).setPositiveButton("Настройки",(d,w)->dialog().setTitle("CLOUD").setItems(actions,(q,i)->{
+            if(i==0)configureCloud();else if(i==1)testCloud();else if(i==2)retryCloud();else{cloud().enable(false);cloudStatus="Drive: отключено";dashboard.invalidate();}
+        }).show()).show();
+    }
+    private void configureCloud(){
+        if(recording||busy)return;
+        LinearLayout form=new LinearLayout(this);form.setOrientation(1);form.setPadding(dp(18),dp(8),dp(18),dp(8));
+        EditText url=new EditText(this),token=new EditText(this);url.setSingleLine(true);url.setHint("https://script.google.com/macros/s/…/exec");url.setText(cloud().endpoint());
+        token.setSingleLine(true);token.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);token.setHint("Личный токен приёмника");form.addView(url);form.addView(token);
+        form.addView(txt("Токен хранится через Android Keystore. Пароль Google вводить не нужно. Разрешение на отправку — после проверки.",13,night?0xffcccccc:0xff333333));
+        dialog().setTitle("Настройка приёмника").setView(form).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w)->{
+            try{cloud().configure(url.getText().toString().trim(),token.getText().toString().trim());cloudStatus="Drive: ожидает проверки";testCloud();}catch(Exception e){Toast.makeText(this,"Неверный URL / токен или Keystore недоступен",Toast.LENGTH_LONG).show();}
+        }).show();
+    }
+    private void testCloud(){
+        if(recording||busy)return;if(!cloud().configured()){configureCloud();return;}
+        busy=true;cloudStatus="Drive: проверка…";
+        disk.execute(()->{boolean ok=false;try{ok=networkAvailable()&&cloud().test();}catch(Exception ignored){}final boolean verified=ok;
+            ui.post(()->{busy=false;cloudStatus=verified?"Drive: авторизация подтверждена":"Drive: авторизация не подтверждена";if(isFinishing()||isDestroyed()||!foreground)return;
+                if(verified){dialog().setTitle("Авторизация подтверждена").setMessage("Автоматически отправлять будущие ZIP на этот приёмник после STOP? Включая GPS-маршрут, если он был записан в CIRCUIT.").setNegativeButton("Нет",null).setPositiveButton("Включить",(d,w)->{cloud().enable(true);cloudStatus="Drive: автоотправка включена";dashboard.invalidate();}).show();}
+                else dialog().setTitle("Нет подтверждения").setMessage("Проверьте интернет, URL и токен. Архивы остаются локально.").setPositiveButton("OK",null).show();
+            });
+        });
+    }
+    private void retryCloud(){
+        if(recording||busy||!cloud().enabled()){Toast.makeText(this,"Остановите запись и включите авторизованный Drive",Toast.LENGTH_LONG).show();return;}
+        Set<String> names=cloud().pending();if(names.isEmpty()){Toast.makeText(this,"Очередь пуста",Toast.LENGTH_SHORT).show();return;}
+        dialog().setTitle("Повторная отправка").setMessage("Отправить один ожидающий архив? Остальные останутся в очереди.").setNegativeButton("Отмена",null).setPositiveButton("Отправить",(d,w)->{
+            if(recording||busy)return;busy=true;String n=new TreeSet<>(names).first();
+            disk.execute(()->{sendAfterStop(new File(new File(getFilesDir(),"bundles"),n));ui.post(()->{busy=false;dashboard.invalidate();if(foreground&&!isFinishing()&&!isDestroyed())Toast.makeText(this,cloudStatus,Toast.LENGTH_LONG).show();});});
+        }).show();
+    }
     private void createBundle(File log)throws Exception{
         File dir=new File(getFilesDir(),"bundles");if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("mkdir");
         String name=log.getName().replace("Civic-CAN-","Honda-Performance-").replace(".txt",".zip");
@@ -1062,15 +1113,16 @@ public final class MainActivity extends Activity {
             out.putNextEntry(new java.util.zip.ZipEntry("Telemetry-report.txt"));out.write(telemetryReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
             synchronized(circuitLock){if(circuitStart>0){out.putNextEntry(new java.util.zip.ZipEntry("Circuit-GPS.json"));out.write(circuitReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();}}
             out.putNextEntry(new java.util.zip.ZipEntry("Fuel-history.txt"));out.write(fuelReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
+            out.putNextEntry(new java.util.zip.ZipEntry("Technical-history.json"));out.write(technicalReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
         }catch(Exception e){tmp.delete();throw e;}
         if(!tmp.renameTo(zip)){tmp.delete();throw new IOException("rename");}
         latestBundle=zip;
         try{if(Build.VERSION.SDK_INT>=29){publishBundleUri(zip);latestBundlePath="Download/CivicCAN/"+zip.getName();}else latestBundlePath=savePublic(zip);}catch(Exception e){try{latestBundlePath=copyToDir(zip,getExternalFilesDir("CivicCAN"));}catch(Exception ignored){}}
         File[] old=dir.listFiles((d,n)->n.endsWith(".zip"));
-        if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-10;i++)if(!old[i].equals(zip))old[i].delete();}
+        if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-10;i++)if(!old[i].equals(zip)&&!cloud().pending().contains(old[i].getName()))old[i].delete();}
     }
     private void offerBundle(File zip){
-        dialog().setTitle("Пакет логов готов").setMessage(zip.getName()+"\nCAN + BOOST + TEMP + TELEMETRY + FUEL (+ GPS при запуске), одно вложение.\n"+(latestBundlePath==null?"Сохранён внутри приложения.":latestBundlePath)+"\nДля отправки выберите почтовое приложение.").setNegativeButton("Сохранить на устройстве",(d,w)->keepBundle(zip)).setPositiveButton("Отправить на почту",(d,w)->emailAddress(zip)).show();
+        dialog().setTitle("Пакет логов готов").setMessage(zip.getName()+"\nCAN + BOOST + TEMP + TELEMETRY + FUEL (+ GPS при запуске), одно вложение.\n"+(latestBundlePath==null?"Сохранён внутри приложения.":latestBundlePath)+"\n"+cloudStatus+"\nДля отправки выберите почтовое приложение.").setNegativeButton("Сохранить на устройстве",(d,w)->keepBundle(zip)).setPositiveButton("Отправить на почту",(d,w)->emailAddress(zip)).show();
     }
     private void keepBundle(File zip){
         if(latestBundlePath!=null&&zip.equals(latestBundle)){Toast.makeText(this,"Сохранено: "+latestBundlePath,Toast.LENGTH_LONG).show();return;}
