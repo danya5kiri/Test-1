@@ -62,7 +62,7 @@ public final class MainActivity extends Activity {
     private android.location.LocationManager gpsManager;
     private android.location.LocationListener gpsListener;
     private boolean circuitActive=false;
-    private String circuitTrack="Змеинка • Владивосток";
+    private String circuitTrack="Змеинка • Владивосток", recordedTrack="";
     private final Object circuitLock=new Object();
     private JSONArray circuitPoints=new JSONArray(),circuitLaps=new JSONArray();
     private JSONObject circuitGate;
@@ -693,7 +693,7 @@ public final class MainActivity extends Activity {
         ServiceConnection old=connection;boolean wasBound=bound;connection=null;bound=false;
         ipc.execute(()->{unsubscribe();ui.post(()->{
             if(wasBound&&old!=null)try{unbindService(old);}catch(Exception ignored){}
-            if(!disk.isShutdown())disk.execute(()->{drain();close();ui.post(()->{busy=false;status="Запись остановлена: "+reason;if(reason.equals("manual")&&foreground&&!isFinishing()&&!isDestroyed()&&latestBundle!=null)offerBundle(latestBundle);});});
+            if(!disk.isShutdown())disk.execute(()->{drain();close();ui.post(()->{busy=false;status="Запись остановлена: "+reason;if((reason.equals("manual")||reason.equals("time_limit"))&&foreground&&!isFinishing()&&!isDestroyed()&&latestBundle!=null)offerBundle(latestBundle);});});
         });});
     }
     private void write(String s)throws IOException{
@@ -863,7 +863,7 @@ public final class MainActivity extends Activity {
         try{
             gpsManager=(android.location.LocationManager)getSystemService(LOCATION_SERVICE);
             if(gpsManager==null||!gpsManager.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER)){Toast.makeText(this,"Включите GPS в настройках TEYES",Toast.LENGTH_LONG).show();return;}
-            synchronized(circuitLock){circuitGate=null;try{JSONObject g=new JSONObject(getPreferences(MODE_PRIVATE).getString("gate:"+circuitTrack,"{}"));if(g.has("p3"))circuitGate=g;}catch(Exception ignored){}circuitStart=SystemClock.elapsedRealtime();previousGps=null;lapStart=0;lapDirection=0;lapDistance=0;lastGpsAccuracy=-1;circuitActive=true;}
+            synchronized(circuitLock){circuitGate=null;try{JSONObject g=new JSONObject(getPreferences(MODE_PRIVATE).getString("gate:"+circuitTrack,"{}"));if(g.has("p3"))circuitGate=g;}catch(Exception ignored){}recordedTrack=circuitTrack;circuitStart=SystemClock.elapsedRealtime();previousGps=null;lapStart=0;lapDirection=0;lapDistance=0;lastGpsAccuracy=-1;circuitActive=true;}
             gpsListener=new android.location.LocationListener(){public void onLocationChanged(android.location.Location loc){recordGps(loc);}public void onStatusChanged(String p,int s,Bundle b){}public void onProviderEnabled(String p){}public void onProviderDisabled(String p){stopCircuit();}};
             gpsManager.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER,0,0,gpsListener,Looper.getMainLooper());
             Toast.makeText(this,"GPS-запись запущена",Toast.LENGTH_SHORT).show();
@@ -881,7 +881,7 @@ public final class MainActivity extends Activity {
             long t=loc.getElapsedRealtimeNanos()/1000000L;if(t<circuitStart)return;
             lastGpsAccuracy=loc.hasAccuracy()?loc.getAccuracy():-1;
             try{JSONObject p=new JSONObject();p.put("elapsed_ms",t-started);p.put("lat",loc.getLatitude());p.put("lon",loc.getLongitude());p.put("accuracy_m",lastGpsAccuracy);p.put("speed_mps",loc.hasSpeed()?loc.getSpeed():JSONObject.NULL);circuitPoints.put(p);
-                if(lastGpsAccuracy<0||lastGpsAccuracy>10){previousGps=null;lapStart=0;return;}
+                if(lastGpsAccuracy<0||lastGpsAccuracy>10){previousGps=null;lapStart=0;lapDistance=0;return;}
                 if(previousGps!=null){
                     long prev=previousGps.getElapsedRealtimeNanos()/1000000L;double dist=previousGps.distanceTo(loc);
                     if(t>prev&&t-prev<=2500&&dist<=80){lapDistance+=dist;checkGate(previousGps,loc,prev,t);}else{lapStart=0;lapDistance=0;}
@@ -905,7 +905,7 @@ public final class MainActivity extends Activity {
         double sec=(cross-lapStart)/1000.0;JSONObject q=new JSONObject();q.put("seconds_estimate",sec);q.put("crossing_elapsed_ms",cross-started);q.put("distance_m_estimate",lapDistance);q.put("experimental",true);circuitLaps.put(q);if(lapBest<0||sec<lapBest)lapBest=sec;lapStart=cross;lapDistance=0;
     }
     private JSONObject circuitReport()throws JSONException{
-        JSONObject j=new JSONObject();j.put("track",circuitTrack);j.put("gate",circuitGate==null?JSONObject.NULL:circuitGate);j.put("points",circuitPoints);j.put("laps",circuitLaps);j.put("best_seconds_estimate",lapBest>0?lapBest:JSONObject.NULL);j.put("note","Opt-in GPS only; raw route contains location. Lap estimates require manually verified gate; no official timing.");return j;
+        JSONObject j=new JSONObject();j.put("track",recordedTrack);j.put("gate",circuitGate==null?JSONObject.NULL:circuitGate);j.put("points",circuitPoints);j.put("laps",circuitLaps);j.put("best_seconds_estimate",lapBest>0?lapBest:JSONObject.NULL);j.put("note","Opt-in GPS only; raw route contains location. Lap estimates require manually verified gate; no official timing.");return j;
     }
     // Fuel ledger is local user data, independent of vehicle IPC.
     private double trackedKm(){return Double.longBitsToDouble(getPreferences(MODE_PRIVATE).getLong("fuel_tracked_bits",Double.doubleToLongBits(0)));}
