@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
  <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
  <queries><package android:name="com.syu.ms"/><package android:name="com.syu.canbus"/><package android:name="com.syu.carinfo"/></queries>
- <application android:label="Honda Performance 0.9" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false">
+ <application android:label="Honda Performance 1.0" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false">
   <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="landscape" android:configChanges="orientation|screenSize|keyboardHidden">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
   </activity>
