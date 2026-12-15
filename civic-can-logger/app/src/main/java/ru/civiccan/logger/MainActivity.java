@@ -42,7 +42,10 @@ public final class MainActivity extends Activity {
     private float smoothRpm=-1;
     private long drawTime=0, nextBatterySample=0;
     private int androidMv=-1;
-    private Button menu, theme;
+    private Button menu, theme, fuel;
+    private final Object fuelLock=new Object();
+    private double fuelCheckpoint=0;
+    private long nextFuelCheckpoint=0;
     private LinearLayout root;
     private final ConcurrentHashMap<Integer,Integer> tripValues=new ConcurrentHashMap<>();
     private final TreeMap<String,Signal> signals=new TreeMap<>();
@@ -90,11 +93,12 @@ public final class MainActivity extends Activity {
         LinearLayout nav=new LinearLayout(this);
         start=btn("Начать запись",this::begin);stop=btn("Стоп",()->end("manual"));marker=btn("Отметка",this::mark);save=btn("Сохранить TXT",this::export);
         menu=btn("Журналы / статистика",this::showMenu);
+        fuel=btn("Заправка",this::showFuel);
         theme=btn(night?"НОЧЬ":"ДЕНЬ",()->{night=!night;getPreferences(MODE_PRIVATE).edit().putBoolean("night",night).apply();applyPalette();});
-        for(Button v:new Button[]{menu,theme}){
+        for(Button v:new Button[]{menu,fuel,theme}){
             v.setTextColor(0xffe6f4ff);v.setTextSize(13);v.setMinHeight(0);v.setMinimumHeight(0);
             android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0xff223347,0xff101a29});bg.setCornerRadius(dp(7));bg.setStroke(dp(1),0xff38516c);v.setBackground(bg);
-            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(38),v==menu?3:1);lp.setMargins(dp(3),0,dp(3),0);nav.addView(v,lp);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(38),v==menu?3:(v==fuel?2:1));lp.setMargins(dp(3),0,dp(3),0);nav.addView(v,lp);
         }
         root.addView(nav);setContentView(root);applyPalette();
         disk.scheduleWithFixedDelay(this::drain,0,500,TimeUnit.MILLISECONDS);refresh();
@@ -103,7 +107,7 @@ public final class MainActivity extends Activity {
     private void applyPalette(){
         root.setBackgroundColor(night?0xff000000:0xffffffff);
         theme.setText(night?"НОЧЬ • сменить":"ДЕНЬ • сменить");
-        for(Button v:new Button[]{menu,theme}){
+        for(Button v:new Button[]{menu,fuel,theme}){
             v.setTextColor(night?0xffd9e8f7:0xff162534);
             android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
             bg.setColor(night?0xff101010:0xffedf3f8);
@@ -364,7 +368,7 @@ public final class MainActivity extends Activity {
             int rev=rpmEstimate,vel=speedEstimate;if(rpmOk){float step=Math.min(1f,Math.max(0.08f,(now-drawTime)/150f));smoothRpm=smoothRpm<0?rev:smoothRpm+(rev-smoothRpm)*step;}else smoothRpm=-1;drawTime=now;
             polygon(c,night?0xff08121f:0xffe7effb,0,0,1000,0,1000,33,390,33,350,55,0,55);
             polygon(c,red,19,12,26,12,13,39,6,39);polygon(c,red,31,12,38,12,25,39,18,39);
-            label(c,"HONDA CIVIC FK7",48,30,27,ink,true,Paint.Align.LEFT);label(c,"PERFORMANCE  1.1 MAIL  /  READ ONLY",48,46,11,muted,false,Paint.Align.LEFT);
+            label(c,"HONDA CIVIC FK7",48,30,27,ink,true,Paint.Align.LEFT);label(c,"PERFORMANCE  1.2  /  READ ONLY",48,46,11,muted,false,Paint.Align.LEFT);
             line(c,0,55,350,55,blue,1.8f);line(c,350,55,390,33,blue,1.8f);line(c,390,33,1000,33,blue,1.8f);
             label(c,recording?"● REC":"● STANDBY",977,24,16,recording?(night?0xff4cdea4:0xff087649):muted,true,Paint.Align.RIGHT);
             // Large central dial, shaded surface and segmented tachometer arc.
@@ -399,6 +403,7 @@ public final class MainActivity extends Activity {
     private String version(String p){try{return getPackageManager().getPackageInfo(p,0).versionName;}catch(Exception e){return "unavailable";}}
     private void begin(){
         if(busy||recording)return;busy=true;status="Подготовка";int g=generation.incrementAndGet();
+        synchronized(fuelLock){fuelCheckpoint=0;nextFuelCheckpoint=0;}
         events.set(0);drops.set(0);frames.set(0);live.clear();tripValues.clear();synchronized(parseLock){stream.clear();signals.clear();boostFields.clear();motion.clear();motionAt=0;boostRiseCount=0;rpmEstimate=-1;lastRpmTime=0;speedEstimate=-1;maxSpeed=-1;lastSpeedTime=0;distanceKm=0;observedSeconds=0;lastSpeedExact=-1;shownMaxRpm=-1;}smoothRpm=-1;nextBatterySample=0;androidMv=-1;storageFailed=false;started=SystemClock.elapsedRealtime();
         disk.execute(()->{
             try{
@@ -406,7 +411,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.1 BOOST Mail");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.2 Fuel");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -525,6 +530,7 @@ public final class MainActivity extends Activity {
     }
     private void close(){
         if(writer==null)return;
+        checkpointFuel(true);
         try{write(boostReport().toString());}catch(Exception ignored){}
         try{write(signalReport().toString());}catch(Exception ignored){}
         try{JSONObject j=row("summary");j.put("events",events.get());j.put("frames_checked",frames.get());synchronized(parseLock){j.put("distance_km_estimate",distanceKm);j.put("speed_observed_seconds",observedSeconds);j.put("max_speed_estimate",maxSpeed);j.put("max_rpm_estimate",shownMaxRpm);}j.put("dropped",drops.get());j.put("storage_error",storageFailed);write(j.toString());}catch(Exception ignored){}
@@ -549,6 +555,7 @@ public final class MainActivity extends Activity {
             copyLog(log,out);out.closeEntry();
             out.putNextEntry(new java.util.zip.ZipEntry(log.getName().replace("Civic-CAN-","BOOST-report-")));
             out.write(boostReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
+            out.putNextEntry(new java.util.zip.ZipEntry("Fuel-history.txt"));out.write(fuelReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
         }catch(Exception e){tmp.delete();throw e;}
         if(!tmp.renameTo(zip)){tmp.delete();throw new IOException("rename");}
         latestBundle=zip;
@@ -557,7 +564,7 @@ public final class MainActivity extends Activity {
         if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-10;i++)if(!old[i].equals(zip))old[i].delete();}
     }
     private void offerBundle(File zip){
-        dialog().setTitle("Пакет логов готов").setMessage(zip.getName()+"\nCAN + BOOST report, одно вложение.\n"+(latestBundlePath==null?"Сохранён внутри приложения.":latestBundlePath)+"\nДля отправки выберите почтовое приложение.").setNegativeButton("Позже",null).setPositiveButton("Отправить на почту",(d,w)->emailAddress(zip)).show();
+        dialog().setTitle("Пакет логов готов").setMessage(zip.getName()+"\nCAN + BOOST + FUEL, одно вложение.\n"+(latestBundlePath==null?"Сохранён внутри приложения.":latestBundlePath)+"\nДля отправки выберите почтовое приложение.").setNegativeButton("Позже",null).setPositiveButton("Отправить на почту",(d,w)->emailAddress(zip)).show();
     }
     private void chooseBundle(){
         if(busy||recording){Toast.makeText(this,"Сначала остановите запись",Toast.LENGTH_SHORT).show();return;}
@@ -598,8 +605,8 @@ public final class MainActivity extends Activity {
                 if(attachment==null){dialog().setTitle("Не удалось открыть вложение").setMessage("ZIP сохранён внутри приложения; проверьте доступ к Download/CivicCAN.").setPositiveButton("OK",null).show();return;}
                 Intent send=new Intent(Intent.ACTION_SEND).setType("application/zip");
                 if(!mail.isEmpty())send.putExtra(Intent.EXTRA_EMAIL,new String[]{mail});
-                send.putExtra(Intent.EXTRA_SUBJECT,"Honda Performance — CAN / BOOST logs");
-                send.putExtra(Intent.EXTRA_TEXT,"Пакет журналов поездки для анализа BOOST.");
+                send.putExtra(Intent.EXTRA_SUBJECT,"Honda Performance — CAN / BOOST / FUEL");
+                send.putExtra(Intent.EXTRA_TEXT,"Пакет журналов поездки: CAN, BOOST, история заправок.");
                 send.putExtra(Intent.EXTRA_STREAM,attachment);
                 send.setClipData(android.content.ClipData.newRawUri("Honda logs",attachment));
                 send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -623,6 +630,120 @@ public final class MainActivity extends Activity {
             return uri;
         }catch(Exception e){try{getContentResolver().delete(uri,null,null);}catch(Exception ignored){}throw e;}
     }
+    // Fuel ledger is local user data, independent of vehicle IPC.
+    private double trackedKm(){return Double.longBitsToDouble(getPreferences(MODE_PRIVATE).getLong("fuel_tracked_bits",Double.doubleToLongBits(0)));}
+    private void checkpointFuel(boolean sync){
+        synchronized(fuelLock){
+            double km=distanceKm,delta=Math.max(0,km-fuelCheckpoint);
+            if(delta<=0)return;
+            android.content.SharedPreferences.Editor ed=getPreferences(MODE_PRIVATE).edit().putLong("fuel_tracked_bits",Double.doubleToLongBits(trackedKm()+delta));
+            if(sync){if(!ed.commit())return;}else ed.apply();
+            fuelCheckpoint=km;
+        }
+    }
+    private JSONArray fuelRows()throws JSONException{return new JSONArray(getPreferences(MODE_PRIVATE).getString("fuel_history_v1","[]"));}
+    private String fmt(double v,int digits){return String.format(Locale.US,"%."+digits+"f",v);}
+    private double fuelNumber(EditText t){return Double.parseDouble(t.getText().toString().trim().replace(',','.'));}
+    private double lastMeasuredRate(JSONArray a)throws JSONException{
+        int base=-1;double sum=0,rate=-1;
+        for(int i=0;i<a.length();i++){
+            JSONObject x=a.getJSONObject(i);
+            if(base>=0)sum+=x.getDouble("liters");
+            if(x.getBoolean("full")){
+                if(base>=0){double km=x.getDouble("odometer_km")-a.getJSONObject(base).getDouble("odometer_km");if(km>0&&sum>0)rate=sum*100/km;}
+                base=i;sum=0;
+            }
+        }
+        return rate;
+    }
+    private JSONObject fuelReport()throws JSONException{
+        synchronized(fuelLock){
+            JSONArray a=fuelRows(),intervals=new JSONArray();JSONObject j=new JSONObject();double total=0,sum=0;
+            int base=-1;
+            for(int i=0;i<a.length();i++){
+                JSONObject x=a.getJSONObject(i);double l=x.getDouble("liters");total+=l;
+                if(base>=0)sum+=l;
+                if(x.getBoolean("full")){
+                    if(base>=0){double km=x.getDouble("odometer_km")-a.getJSONObject(base).getDouble("odometer_km");if(km>0){
+                        JSONObject q=new JSONObject();q.put("from_odo_km",a.getJSONObject(base).getDouble("odometer_km"));q.put("to_odo_km",x.getDouble("odometer_km"));q.put("distance_km",km);q.put("fuel_liters",sum);q.put("liters_per_100km",sum*100/km);intervals.put(q);
+                    }}
+                    base=i;sum=0;
+                }
+            }
+            j.put("type","fuel_ledger");j.put("entries",a);j.put("total_added_liters",total);j.put("full_to_full_intervals",intervals);j.put("tracked_distance_km_estimate",trackedKm());j.put("odometer_source","manual confirmed; suggested from logged distance only");j.put("note","partial fills are included between full tanks; estimated fuel use is not a measured tank level");
+            if(a.length()>0){
+                JSONObject x=a.getJSONObject(a.length()-1);double km=Math.max(0,trackedKm()-x.getDouble("tracked_km"));
+                double rate=lastMeasuredRate(a);String source="last_full_to_full";
+                if(rate<=0){try{rate=Double.parseDouble(consumption(101,106));source="TEYES_average";}catch(Exception e){rate=-1;}}
+                j.put("distance_since_last_fill_logged_km",km);
+                if(rate>0){j.put("estimated_fuel_used_since_last_fill_liters",km*rate/100);j.put("estimate_rate",rate);j.put("estimate_source",source);}
+                else j.put("estimated_fuel_used_since_last_fill_liters",JSONObject.NULL);
+            }
+            return j;
+        }
+    }
+    private void showFuel(){
+        if(recording&&speedEstimate>2&&SystemClock.elapsedRealtime()-lastSpeedTime<2000){Toast.makeText(this,"Заправка доступна на стоянке",Toast.LENGTH_SHORT).show();return;}
+        checkpointFuel(true);
+        try{
+            JSONObject report=fuelReport();JSONArray a=report.getJSONArray("entries");JSONArray intervals=report.getJSONArray("full_to_full_intervals");
+            StringBuilder b=new StringBuilder("Залито всего: "+fmt(report.getDouble("total_added_liters"),2)+" л\nЗаправок: "+a.length()+"\n");
+            if(a.length()>0){
+                JSONObject x=a.getJSONObject(a.length()-1);double km=report.optDouble("distance_since_last_fill_logged_km",0);
+                b.append("После заправки по журналам: ").append(fmt(km,1)).append(" км\n");
+                b.append("Пробег (оценка): ").append(fmt(x.getDouble("odometer_km")+km,1)).append(" км\n");
+                if(!report.isNull("estimated_fuel_used_since_last_fill_liters"))b.append("Израсходовано (оценка): ").append(fmt(report.getDouble("estimated_fuel_used_since_last_fill_liters"),2)).append(" л\n");
+                else b.append("Израсходовано: нет подтверждённой нормы\n");
+            }
+            if(intervals.length()>0){JSONObject q=intervals.getJSONObject(intervals.length()-1);b.append("Факт полный–полный: ").append(fmt(q.getDouble("liters_per_100km"),2)).append(" л/100 км; ").append(fmt(q.getDouble("fuel_liters"),2)).append(" л за ").append(fmt(q.getDouble("distance_km"),1)).append(" км\n");}
+            else b.append("Факт расхода появится после двух полных баков\n");
+            b.append("\nИстория (последние 15):\n");
+            for(int i=a.length()-1;i>=Math.max(0,a.length()-15);i--){JSONObject x=a.getJSONObject(i);b.append(x.getString("date")).append(" | ").append(fmt(x.getDouble("liters"),2)).append(" л | ").append(fmt(x.getDouble("odometer_km"),1)).append(" км").append(x.getBoolean("full")?" | полный":" | частичная").append("\n");}
+            b.append("\nПробег по CAN — только за время записи. При заправке сверяйте одометр.\n");
+            ScrollView sc=new ScrollView(this);sc.addView(txt(b.toString(),15,night?0xffe6eef7:0xff102034));
+            dialog().setTitle("Заправка • учёт топлива").setView(sc).setNegativeButton("Закрыть",null).setNeutralButton("Экспорт истории",(d,w)->exportFuel()).setPositiveButton("+ Заправка",(d,w)->addFuel()).show();
+        }catch(Exception e){Toast.makeText(this,"Не удалось прочитать историю заправок",Toast.LENGTH_LONG).show();}
+    }
+    private void addFuel(){
+        checkpointFuel(true);
+        LinearLayout form=new LinearLayout(this);form.setOrientation(1);form.setPadding(dp(20),dp(8),dp(20),dp(8));
+        EditText liters=new EditText(this),odo=new EditText(this);
+        for(EditText t:new EditText[]{liters,odo}){t.setSingleLine(true);t.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);}
+        liters.setHint("Залито, литров");odo.setHint("Фактический одометр, км");
+        form.addView(liters);form.addView(odo);
+        try{JSONArray a=fuelRows();if(a.length()>0){JSONObject last=a.getJSONObject(a.length()-1);odo.setText(fmt(last.getDouble("odometer_km")+Math.max(0,trackedKm()-last.getDouble("tracked_km")),1));}}catch(Exception ignored){}
+        CheckBox full=new CheckBox(this);full.setText("Заправил до полного бака");form.addView(full);
+        form.addView(txt("Сверьте пробег со штатной приборкой. Первый полный бак — начало измерения.",13,night?0xffc7d7e8:0xff445467));
+        android.app.AlertDialog d=dialog().setTitle("Новая заправка").setView(form).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        d.setOnShowListener(v->d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{
+            try{
+                double l=fuelNumber(liters),km=fuelNumber(odo);
+                if(!Double.isFinite(l)||!Double.isFinite(km)||l<=0||l>150||km<0||km>2000000){Toast.makeText(this,"Проверьте литры и пробег",Toast.LENGTH_LONG).show();return;}
+                checkpointFuel(true);
+                synchronized(fuelLock){
+                    JSONArray a=fuelRows();
+                    if(a.length()>0&&km<a.getJSONObject(a.length()-1).getDouble("odometer_km")){Toast.makeText(this,"Пробег меньше предыдущей записи",Toast.LENGTH_LONG).show();return;}
+                    if(a.length()>=3000){Toast.makeText(this,"Лимит истории. Сохраните экспорт.",Toast.LENGTH_LONG).show();return;}
+                    JSONObject x=new JSONObject();x.put("date",new SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.US).format(new Date()));x.put("unix_ms",System.currentTimeMillis());x.put("liters",l);x.put("odometer_km",km);x.put("full",full.isChecked());x.put("tracked_km",trackedKm());a.put(x);
+                    if(!getPreferences(MODE_PRIVATE).edit().putString("fuel_history_v1",a.toString()).commit())throw new IOException("storage");
+                    if(recording){JSONObject j=row("refuel");j.put("entry",x);enqueue(j);}
+                }
+                d.dismiss();showFuel();
+            }catch(Exception e){Toast.makeText(this,"Введите корректные литры и одометр",Toast.LENGTH_LONG).show();}
+        }));d.show();
+    }
+    private void exportFuel(){
+        checkpointFuel(true);
+        disk.execute(()->{
+            File f=null;String path=null;
+            try{
+                f=new File(getCacheDir(),"Fuel-history-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date())+".txt");
+                try(FileOutputStream out=new FileOutputStream(f)){out.write(fuelReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+                try{path=savePublic(f);}catch(Exception e){path=copyToDir(f,getExternalFilesDir("CivicCAN"));}
+            }catch(Exception e){android.util.Log.w("HondaPerformance","Fuel export failed",e);}finally{if(f!=null)f.delete();}
+            final String result=path;ui.post(()->{if(!isFinishing()&&!isDestroyed()&&foreground)dialog().setTitle(result==null?"Ошибка экспорта":"История сохранена").setMessage(result==null?"История остаётся в приложении":result).setPositiveButton("OK",null).show();});
+        });
+    }
     private void mark(){
         if(!recording)return;String[] m={"Зажигание, мотор выключен","Мотор запущен, холостой ход","Дверь открыта","Дверь закрыта","Климат изменён вручную","Обычное наблюдение"};
         dialog().setTitle("Метка только в журнале").setItems(m,(d,i)->note("marker",m[i])).show();
@@ -631,7 +752,7 @@ public final class MainActivity extends Activity {
     private void refresh(){
         state.setText(status+"  |  Событий: "+events.get()+"  |  Кодов: "+live.size()+"  |  Потерь: "+drops.get());
         start.setEnabled(!busy);stop.setEnabled(recording);marker.setEnabled(recording);save.setEnabled(!busy);
-        sampleAndroidBattery();dashboard.invalidate();
+        sampleAndroidBattery();if(recording&&SystemClock.elapsedRealtime()>=nextFuelCheckpoint){nextFuelCheckpoint=SystemClock.elapsedRealtime()+15000;checkpointFuel(false);}dashboard.invalidate();
         start.setAlpha(start.isEnabled()?1f:0.45f);stop.setAlpha(stop.isEnabled()?1f:0.45f);marker.setAlpha(marker.isEnabled()?1f:0.45f);save.setAlpha(save.isEnabled()?1f:0.45f);
         if(recording&&SystemClock.elapsedRealtime()-started>DURATION)end("time_limit");ui.postDelayed(tick,500);
     }
