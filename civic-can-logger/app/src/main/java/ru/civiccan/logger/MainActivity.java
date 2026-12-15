@@ -571,11 +571,14 @@ public final class MainActivity extends Activity {
             c.drawColor(base);float k=Math.min(getWidth()/1000f,getHeight()/445f);if(k<=0)return;viewScale=k;offsetX=(getWidth()-1000*k)/2;offsetY=(getHeight()-445*k)/2;c.save();c.translate(offsetX,offsetY);c.scale(k,k);
             long now=SystemClock.elapsedRealtime();boolean rpmOk=recording&&rpmEstimate>=0&&now-lastRpmTime<2000,speedOk=recording&&speedEstimate>=0&&now-lastSpeedTime<2000;
             int rev=rpmEstimate,vel=speedEstimate;if(rpmOk){float step=Math.min(1f,Math.max(.08f,(now-drawTime)/150f));smoothRpm=smoothRpm<0?rev:smoothRpm+(rev-smoothRpm)*step;}else smoothRpm=-1;drawTime=now;
+            if(page!=0){
             poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
             l(c,"HONDA PERFORMANCE",47,30,27,ink,true);l(c,"FK7   /   "+(page==0?"DRIVE":page==1?"TRIP":page==2?"DIAGNOSTICS":"MODULES"),49,46,12,muted,true);
             text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
-            text(c,"1.5.2   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            text(c,"1.5.3   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            }
             if(page==0){
+                c.save();c.translate(0,-53);c.scale(1f,1.12f,500,65);
                 poly(c,panel,72,65,928,65,990,225,928,427,72,427,10,225);
                 line(c,72,65,928,65,edge,1);line(c,928,65,990,225,edge,1);line(c,990,225,928,427,edge,1);line(c,928,427,72,427,edge,1);line(c,72,427,10,225,edge,1);line(c,10,225,72,65,edge,1);
                 float cx=500,cy=251,rad=147;
@@ -598,6 +601,7 @@ public final class MainActivity extends Activity {
                 l(c,"ПОЕЗДКА",89,374,12,muted,true);l(c,observedSeconds>0?fmt(distanceKm,2)+" км":"—",89,406,29,red,true);
                 mid(c,"MAX SPEED",500,374,12,muted,true);mid(c,maxSpeed>=0?maxSpeed+" км/ч":"—",500,406,29,ink,true);
                 text(c,"CAN FRAMES",911,374,12,muted,true,Paint.Align.RIGHT);text(c,String.valueOf(frames.get()),911,406,29,red,true,Paint.Align.RIGHT);
+                c.restore();
             }else if(page==1){
                 metric(c,14,70,312,114,"TRIP A",tripDistance(),"км","штатный счётчик");
                 metric(c,344,70,312,114,"СРЕДНИЙ РАСХОД",consumption(101,106),"л/100 км","данные TEYES");
@@ -642,7 +646,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.5.2 Diagnostic Circuit");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.5.3 Diagnostic Circuit");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
