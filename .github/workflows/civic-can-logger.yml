@@ -28,7 +28,7 @@ jobs:
           SRC="civic-can-logger/app/src/main"
           mkdir -p build/classes build/dex
           python3 -c 'import pathlib; p=pathlib.Path("civic-can-logger/app/src/main/AndroidManifest.xml"); pathlib.Path("build/AndroidManifest.xml").write_text(p.read_text().replace("<manifest ", "<manifest package=\x22ru.civiccan.logger.performance7\x22 ", 1).replace("android:name=\x22.MainActivity\x22", "android:name=\x22ru.civiccan.logger.MainActivity\x22"))'
-          javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$SDK" -d build/classes $(find "$SRC/java" -name '*.java')
+          javac -encoding UTF-8 --release 8 -classpath "$SDK" -d build/classes $(find "$SRC/java" -name '*.java')
           jar cf build/classes.jar -C build/classes .
           "$BT/d8" --release --min-api 23 --lib "$SDK" --output build/dex build/classes.jar
           "$BT/aapt2" link -I "$SDK" --manifest build/AndroidManifest.xml --min-sdk-version 23 --target-sdk-version 32 --version-code 7 --version-name 0.7-performance -o build/base.apk
