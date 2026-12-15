@@ -46,6 +46,21 @@ public final class MainActivity extends Activity {
     private LinearLayout root;
     private final ConcurrentHashMap<Integer,Integer> tripValues=new ConcurrentHashMap<>();
     private final TreeMap<String,Signal> signals=new TreeMap<>();
+    private final TreeMap<String,BoostField> boostFields=new TreeMap<>();
+    private final ArrayDeque<Motion> motion=new ArrayDeque<>();
+    private long motionAt=0, boostRiseCount=0;
+    private static final int[] BOOST_LAGS={0,500,1000,1500};
+    private static final class Motion {
+        final long t;final int rpm;final double speed;
+        Motion(long t,int rpm,double speed){this.t=t;this.rpm=rpm;this.speed=speed;}
+    }
+    private static final class BoostField {
+        long n,changes,t,last,min=Long.MAX_VALUE,max=Long.MIN_VALUE;
+        long rises,falls,stationaryRises,movingPairs;
+        final Corr[] lag={new Corr(),new Corr(),new Corr(),new Corr()};
+        final Corr accel=new Corr();
+        double rank(){double best=0;for(Corr c:lag){double v=c.r();if(!Double.isNaN(v))best=Math.max(best,Math.abs(v));}return best;}
+    }
     private static final String[] PACKAGES={"com.syu.canbus","com.syu.ms","com.syu.carinfo"};
     private final AtomicLong frames=new AtomicLong();
     private long written;
@@ -97,7 +112,7 @@ public final class MainActivity extends Activity {
     private void immersive(){getWindow().getDecorView().setSystemUiVisibility(5894);}
     @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)immersive();}
     private void showMenu(){
-        String[] items={"Начать запись","Стоп записи","Сохранить TXT","Статистика поездки","Отметка в журнале","CAN Intelligence","Эталон с приборки","Экспорт APK TEYES","Выйти"};
+        String[] items={"Начать запись","Стоп записи","Сохранить TXT","Статистика поездки","Отметка в журнале","CAN Intelligence","Эталон с приборки","Экспорт APK TEYES","BOOST Finder","Выйти"};
         dialog().setTitle("Журналы • только на стоянке")
           .setMessage(status+"\nСобытий: "+events.get()+" | Пакетов: "+frames.get()+" | Потерь: "+drops.get())
           .setPositiveButton("Закрыть",null)
@@ -110,7 +125,8 @@ public final class MainActivity extends Activity {
               if(i==5)showSignals();
               if(i==6)reference();
               if(i==7)exportSystem();
-              if(i==8)finish();
+              if(i==8){try{JSONObject report=boostReport();dialog().setTitle("BOOST Finder • не подтверждено").setMessage("Полей: "+report.getInt("scanned_fields")+" | Кандидатов: "+report.getInt("ranked_fields")+" | Участков роста RPM: "+report.getLong("moving_rpm_rise_samples")+"\nОтчёт сохраняется автоматически при остановке.").setPositiveButton("OK",null).show();}catch(Exception ignored){}}
+              if(i==9)finish();
           }).show()).show();
     }
     private void showStats(){
@@ -144,11 +160,81 @@ public final class MainActivity extends Activity {
     private void candidate(String key,long val,int r,int sp){
         Signal x=signals.get(key);if(x==null){if(signals.size()>=2048)return;x=new Signal();signals.put(key,x);}x.add(val,r,sp);
     }
+    private Motion atMotion(long time){
+        Motion best=null;
+        for(Motion m:motion){if(m.t>time)break;best=m;}
+        return best!=null&&time-best.t<=450?best:null;
+    }
+    private double rpmSlope(long time){
+        Motion a=atMotion(time-500),b=atMotion(time);
+        return a==null||b==null||a.rpm<0||b.rpm<0||b.t<=a.t?Double.NaN:(b.rpm-a.rpm)*1000.0/(b.t-a.t);
+    }
+    private double speedSlope(long time){
+        Motion a=atMotion(time-500),b=atMotion(time);
+        return a==null||b==null||a.speed<0||b.speed<0||b.t<=a.t?Double.NaN:(b.speed-a.speed)*1000.0/(b.t-a.t);
+    }
+    private void observeMotion(long now,int rpm,int speed){
+        if(now-motionAt<250)return;
+        motionAt=now;motion.addLast(new Motion(now,rpm,speed<0?-1:lastSpeedExact));
+        while(!motion.isEmpty()&&now-motion.peekFirst().t>3500)motion.removeFirst();
+        double dr=rpmSlope(now);if(!Double.isNaN(dr)&&dr>350&&speed>=3)boostRiseCount++;
+    }
+    private void boostField(String key,long val,long now,int speed,double[] dr,double acc){
+        BoostField f=boostFields.get(key);if(f==null){if(boostFields.size()>=1024)return;f=new BoostField();boostFields.put(key,f);}
+        if(f.n>0){
+            long dt=now-f.t;
+            if(val!=f.last)f.changes++;
+            if(dt>=60&&dt<=2500){
+                double dv=(val-f.last)*1000.0/dt;
+                if(speed>=3){
+                    f.movingPairs++;
+                    for(int i=0;i<dr.length;i++)if(!Double.isNaN(dr[i]))f.lag[i].add(dv,dr[i]);
+                    if(!Double.isNaN(acc))f.accel.add(dv,acc);
+                    if(!Double.isNaN(dr[0])&&dr[0]>350&&dv>0)f.rises++;
+                    if(!Double.isNaN(dr[0])&&dr[0]<-350&&dv<0)f.falls++;
+                }else if(speed>=0&&speed<2&&Math.abs(dv)>0&&!Double.isNaN(dr[0])&&dr[0]>350)f.stationaryRises++;
+            }
+        }
+        f.n++;f.min=Math.min(f.min,val);f.max=Math.max(f.max,val);f.last=val;f.t=now;
+    }
+    private void observeBoost(int len,long now,int r,int sp,int type,int sub){
+        observeMotion(now,r,sp);
+        if(type==125&&(sub==3||sub==8||sub==10)||type==41)return;
+        double[] dr=new double[BOOST_LAGS.length];for(int i=0;i<dr.length;i++)dr[i]=rpmSlope(now-BOOST_LAGS[i]);
+        double acc=speedSlope(now);
+        String prefix=Integer.toHexString(type)+"/"+len+((type==125||type==51)?"/"+sub:"");
+        for(int i=(type==125||type==51)?1:0;i<Math.min(len,32);i++){
+            int a=stream.get(3+i);
+            boostField(prefix+"/u8@"+i,a,now,sp,dr,acc);
+            boostField(prefix+"/low4@"+i,a&15,now,sp,dr,acc);
+            boostField(prefix+"/high4@"+i,a>>4,now,sp,dr,acc);
+            for(int bit=0;bit<8;bit++)boostField(prefix+"/bit"+bit+"@"+i,(a>>bit)&1,now,sp,dr,acc);
+            if(i+1<len){int b=stream.get(4+i),le=a+256*b,be=256*a+b;boostField(prefix+"/u16le@"+i,le,now,sp,dr,acc);boostField(prefix+"/s16le@"+i,(short)le,now,sp,dr,acc);boostField(prefix+"/u16be@"+i,be,now,sp,dr,acc);boostField(prefix+"/s16be@"+i,(short)be,now,sp,dr,acc);}
+        }
+    }
+    private JSONObject boostReport()throws JSONException{
+        JSONObject j=row("boost_finder");JSONArray list=new JSONArray();
+        synchronized(parseLock){
+            ArrayList<Map.Entry<String,BoostField>> candidates=new ArrayList<>(boostFields.entrySet());
+            candidates.removeIf(e->e.getValue().changes<3||e.getValue().rank()==0);
+            candidates.sort((a,b)->Double.compare(b.getValue().rank(),a.getValue().rank()));
+            j.put("scanned_fields",boostFields.size());j.put("ranked_fields",candidates.size());j.put("moving_rpm_rise_samples",boostRiseCount);
+            for(int i=0;i<Math.min(40,candidates.size());i++){
+                Map.Entry<String,BoostField> e=candidates.get(i);BoostField f=e.getValue();JSONObject q=new JSONObject();
+                q.put("key",e.getKey());q.put("samples",f.n);q.put("changes",f.changes);q.put("min",f.min);q.put("max",f.max);q.put("moving_pairs",f.movingPairs);
+                q.put("rise_matches",f.rises);q.put("fall_matches",f.falls);q.put("stationary_rise_matches",f.stationaryRises);
+                JSONArray lag=new JSONArray();for(int k=0;k<BOOST_LAGS.length;k++){JSONObject z=new JSONObject();double v=f.lag[k].r();z.put("lag_ms",BOOST_LAGS[k]);z.put("r",Double.isNaN(v)?JSONObject.NULL:v);z.put("pairs",f.lag[k].n);lag.put(z);}
+                q.put("rpm_slope_lags",lag);double a=f.accel.r();q.put("speed_slope_r",Double.isNaN(a)?JSONObject.NULL:a);q.put("score_not_probability",f.rank());list.put(q);
+            }
+        }
+        j.put("candidates",list);j.put("verified_boost",false);j.put("method","field slope vs RPM slope, 0-1500 ms delays, moving samples, acceleration comparison; known speed/RPM/steering excluded from ranking only, raw log retained");return j;
+    }
     private void observeFrame(int len){
         long now=SystemClock.elapsedRealtime();
         int r=lastRpmTime>0&&now-lastRpmTime<1000?rpmEstimate:-1;
         int sp=lastSpeedTime>0&&now-lastSpeedTime<1000?speedEstimate:-1;
         int type=stream.get(1),sub=stream.get(3);
+        observeBoost(len,now,r,sp,type,sub);
         // Known 0x7D channels have a fixed subtype. Other frames can contain
         // varying first payload bytes, so group by type and length only.
         String prefix=Integer.toHexString(type)+"/"+len+(type==125?"/"+sub:"");
@@ -181,7 +267,7 @@ public final class MainActivity extends Activity {
     }
     private void reference(){
         if(!recording){Toast.makeText(this,"Сначала начните запись",Toast.LENGTH_SHORT).show();return;}
-        String[] labels={"Пробег общий (км)","Запас хода (км)","Топливо (%)","Топливо (л)","Средний расход (л/100 км)","Мгновенный расход (л/100 км)","Напряжение (В)","Температура ОЖ (°C)","Наддув (bar)","Наддув (kPa)","Положение селектора (P/R/N/D/S)"};
+        String[] labels={"Пробег общий (км)","Запас хода (км)","Топливо (%)","Топливо (л)","Средний расход (л/100 км)","Мгновенный расход (л/100 км)","Напряжение (В)","Температура ОЖ (°C)","Наддув (плашки Honda)","Наддув (bar)","Наддув (kPa)","Положение селектора (P/R/N/D/S)"};
         dialog().setTitle("Эталон TEYES / Honda • на стоянке").setItems(labels,(d,i)->{
             EditText input=new EditText(this);input.setSingleLine(true);input.setHint("Значение со штатного экрана");
             dialog().setTitle(labels[i]).setView(input).setNegativeButton("Отмена",null).setPositiveButton("Записать",(x,y)->{
@@ -274,7 +360,7 @@ public final class MainActivity extends Activity {
             int rev=rpmEstimate,vel=speedEstimate;if(rpmOk){float step=Math.min(1f,Math.max(0.08f,(now-drawTime)/150f));smoothRpm=smoothRpm<0?rev:smoothRpm+(rev-smoothRpm)*step;}else smoothRpm=-1;drawTime=now;
             polygon(c,night?0xff08121f:0xffe7effb,0,0,1000,0,1000,33,390,33,350,55,0,55);
             polygon(c,red,19,12,26,12,13,39,6,39);polygon(c,red,31,12,38,12,25,39,18,39);
-            label(c,"HONDA CIVIC FK7",48,30,27,ink,true,Paint.Align.LEFT);label(c,"PERFORMANCE  1.0  /  READ ONLY",48,46,11,muted,false,Paint.Align.LEFT);
+            label(c,"HONDA CIVIC FK7",48,30,27,ink,true,Paint.Align.LEFT);label(c,"PERFORMANCE  1.1  /  READ ONLY",48,46,11,muted,false,Paint.Align.LEFT);
             line(c,0,55,350,55,blue,1.8f);line(c,350,55,390,33,blue,1.8f);line(c,390,33,1000,33,blue,1.8f);
             label(c,recording?"● REC":"● STANDBY",977,24,16,recording?(night?0xff4cdea4:0xff087649):muted,true,Paint.Align.RIGHT);
             // Large central dial, shaded surface and segmented tachometer arc.
@@ -292,7 +378,7 @@ public final class MainActivity extends Activity {
             // Boost and gear: not yet decoded; never display fictional readings or a filled scale.
             mid(c,"BOOST",133,83,20,muted,true);arc(c,133,164,74,145,250,edge,15);arc(c,133,164,84,145,250,edge,1);
             for(int i=0;i<=6;i++){double ang=Math.toRadians(145+250*i/6.0);line(c,133+(float)Math.cos(ang)*65,164+(float)Math.sin(ang)*65,133+(float)Math.cos(ang)*80,164+(float)Math.sin(ang)*80,muted,1);}
-            mid(c,"—",133,176,49,ink,true);mid(c,"bar",133,198,16,muted,true);mid(c,"НЕТ СИГНАЛА",133,230,12,muted,false);line(c,25,246,247,246,edge,1);
+            mid(c,"—",133,176,49,ink,true);mid(c,"bar",133,198,16,muted,true);mid(c,recording?"ПОИСК СИГНАЛА":"НЕ ПОДТВЕРЖДЁН",133,230,12,muted,false);line(c,25,246,247,246,edge,1);
             mid(c,"GEAR",133,270,16,muted,true);mid(c,"—",133,333,57,ink,true);line(c,62,343,81,286,blue,2);line(c,186,343,205,286,blue,2);
             // Use decoded trip values instead of filling the dashboard with diagnostic counters.
             card(c,747,65,237,88);label(c,"СРЕДНИЙ РАСХОД",761,86,14,muted,true,Paint.Align.LEFT);mid(c,consumption(101,106),865,126,37,ink,true);mid(c,"л/100 км",865,143,12,muted,false);
@@ -309,14 +395,14 @@ public final class MainActivity extends Activity {
     private String version(String p){try{return getPackageManager().getPackageInfo(p,0).versionName;}catch(Exception e){return "unavailable";}}
     private void begin(){
         if(busy||recording)return;busy=true;status="Подготовка";int g=generation.incrementAndGet();
-        events.set(0);drops.set(0);frames.set(0);live.clear();tripValues.clear();synchronized(parseLock){stream.clear();signals.clear();rpmEstimate=-1;lastRpmTime=0;speedEstimate=-1;maxSpeed=-1;lastSpeedTime=0;distanceKm=0;observedSeconds=0;lastSpeedExact=-1;shownMaxRpm=-1;}smoothRpm=-1;nextBatterySample=0;androidMv=-1;storageFailed=false;started=SystemClock.elapsedRealtime();
+        events.set(0);drops.set(0);frames.set(0);live.clear();tripValues.clear();synchronized(parseLock){stream.clear();signals.clear();boostFields.clear();motion.clear();motionAt=0;boostRiseCount=0;rpmEstimate=-1;lastRpmTime=0;speedEstimate=-1;maxSpeed=-1;lastSpeedTime=0;distanceKm=0;observedSeconds=0;lastSpeedExact=-1;shownMaxRpm=-1;}smoothRpm=-1;nextBatterySample=0;androidMv=-1;storageFailed=false;started=SystemClock.elapsedRealtime();
         disk.execute(()->{
             try{
                 pending.clear();File dir=new File(getFilesDir(),"logs");if(!dir.exists()&&!dir.mkdirs())throw new IOException("mkdir");
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.0");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.1 BOOST Finder");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -435,9 +521,19 @@ public final class MainActivity extends Activity {
     }
     private void close(){
         if(writer==null)return;
+        try{write(boostReport().toString());}catch(Exception ignored){}
         try{write(signalReport().toString());}catch(Exception ignored){}
         try{JSONObject j=row("summary");j.put("events",events.get());j.put("frames_checked",frames.get());synchronized(parseLock){j.put("distance_km_estimate",distanceKm);j.put("speed_observed_seconds",observedSeconds);j.put("max_speed_estimate",maxSpeed);j.put("max_rpm_estimate",shownMaxRpm);}j.put("dropped",drops.get());j.put("storage_error",storageFailed);write(j.toString());}catch(Exception ignored){}
         try{writer.close();}catch(Exception ignored){}writer=null;
+        if(currentFile!=null&&currentFile.isFile()){
+            try{
+                File report=new File(getCacheDir(),currentFile.getName().replace("Civic-CAN-","BOOST-report-"));
+                try(FileOutputStream out=new FileOutputStream(report)){out.write(boostReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+                try{savePublic(report);}catch(Exception e){copyToDir(report,getExternalFilesDir("CivicCAN"));}
+                report.delete();
+            }catch(Exception e){android.util.Log.w("HondaPerformance","Local report export failed",e);}
+            try{savePublic(currentFile);}catch(Exception e){try{copyToDir(currentFile,getExternalFilesDir("CivicCAN"));}catch(Exception ignored){}}
+        }
     }
     private void mark(){
         if(!recording)return;String[] m={"Зажигание, мотор выключен","Мотор запущен, холостой ход","Дверь открыта","Дверь закрыта","Климат изменён вручную","Обычное наблюдение"};
