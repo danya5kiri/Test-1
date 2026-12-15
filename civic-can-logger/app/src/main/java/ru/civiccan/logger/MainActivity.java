@@ -482,10 +482,10 @@ public final class MainActivity extends Activity {
                 poly(c,panel,72,65,928,65,990,225,928,427,72,427,10,225);
                 line(c,72,65,928,65,edge,1);line(c,928,65,990,225,edge,1);line(c,990,225,928,427,edge,1);line(c,928,427,72,427,edge,1);line(c,72,427,10,225,edge,1);line(c,10,225,72,65,edge,1);
                 float cx=500,cy=251,rad=147;
-                arc(c,cx,cy,rad,180,225,edge,3);
-                arc(c,cx,cy,rad,180+225*7/8f,225/8f,red,4);
-                if(rpmOk&&smoothRpm>=0){float sweep=Math.min(225,225*smoothRpm/8000f);arc(c,cx,cy,rad,180,sweep,ink,10);if(sweep>225*7/8f)arc(c,cx,cy,rad,180+225*7/8f,sweep-225*7/8f,red,10);}
-                for(int i=0;i<=8;i++){double ang=Math.toRadians(180+225*i/8f);float tx=cx+(float)Math.cos(ang)*(rad+17),ty=cy+(float)Math.sin(ang)*(rad+17);mid(c,String.valueOf(i),tx,ty+4,12,muted,true);}
+                arc(c,cx,cy,rad,180,210,edge,3);
+                arc(c,cx,cy,rad,180+210*7/8f,210/8f,red,4);
+                if(rpmOk&&smoothRpm>=0){float sweep=Math.min(210,210*smoothRpm/8000f);arc(c,cx,cy,rad,180,sweep,ink,10);if(sweep>210*7/8f)arc(c,cx,cy,rad,180+210*7/8f,sweep-210*7/8f,red,10);}
+                for(int i=0;i<=8;i++){double ang=Math.toRadians(180+210*i/8f);float tx=cx+(float)Math.cos(ang)*(rad+17),ty=cy+(float)Math.sin(ang)*(rad+17);mid(c,String.valueOf(i),tx,ty+4,12,muted,true);}
                 mid(c,"RPM ×1000",500,143,12,muted,true);
                 mid(c,speedOk?String.valueOf(vel):"—",500,263,112,ink,true);mid(c,"km/h",500,287,17,muted,true);
                 mid(c,rpmOk?rev+" RPM":"— RPM",500,324,26,red,true);
