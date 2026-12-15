@@ -14,7 +14,7 @@ import org.json.*;
 
 public final class MainActivity extends Activity {
     private static final String TK="com.syu.ipc.IRemoteToolkit", MOD="com.syu.ipc.IRemoteModule", CB="com.syu.ipc.IModuleCallback";
-    private static final long LIMIT=8L*1024*1024, DURATION=10L*60*1000;
+    private static final long LIMIT=8L*1024*1024, DURATION=20L*60*1000;
     private static final int EXPORT=41;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ExecutorService ipc=Executors.newSingleThreadExecutor();
@@ -27,6 +27,11 @@ public final class MainActivity extends Activity {
     private boolean busy, bound;
     private volatile String status="Готов к записи";
     private volatile long started;
+    private final Object parseLock=new Object();
+    private final ArrayList<Integer> stream=new ArrayList<>();
+    private volatile long lastRpmTime=0;
+    private volatile int rpmEstimate=-1;
+    private final AtomicLong frames=new AtomicLong();
     private long written;
     private File currentFile, exportFile;
     private BufferedOutputStream writer;
@@ -43,15 +48,15 @@ public final class MainActivity extends Activity {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(0xff111217);root.setPadding(dp(12),dp(6),dp(12),dp(6));
-        root.addView(txt("CIVIC CAN LOGGER 0.4  /  READ ONLY",22,0xffff495a));
+        root.addView(txt("CIVIC CAN LOGGER 0.5  /  READ ONLY",22,0xffff495a));
         state=txt("",14,0xffbec2ce);root.addView(state);
         LinearLayout nav=new LinearLayout(this);
         start=btn("Начать запись",this::begin);stop=btn("Стоп",()->end("manual"));marker=btn("Отметка",this::mark);save=btn("Сохранить TXT",this::export);
         for(Button v:new Button[]{start,stop,marker,save})nav.addView(v,new LinearLayout.LayoutParams(0,-2,1));root.addView(nav);
         LinearLayout m=new LinearLayout(this);
-        rpm=txt("RPM? [16]: —",18,0xffffffff);speed=txt("Скорость? [14]: —",18,0xffffffff);
+        rpm=txt("RPM (тест): —",18,0xffffffff);speed=txt("Время записи: —",18,0xffffffff);
         m.addView(rpm,new LinearLayout.LayoutParams(0,-2,1));m.addView(speed,new LinearLayout.LayoutParams(0,-2,1));root.addView(m);
-        root.addView(txt("Наддув и температуры: не расшифрованы. Сырые события модуля 7:",14,0xffbec2ce));
+        root.addView(txt("Только запись. Наддув и температуры пока не расшифрованы. Не управляйте приложением в движении.",14,0xffbec2ce));
         ScrollView sc=new ScrollView(this);raw=txt("Нет данных",14,0xffeeeeee);sc.addView(raw);root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
         disk.scheduleWithFixedDelay(this::drain,0,500,TimeUnit.MILLISECONDS);refresh();
     }
@@ -61,14 +66,14 @@ public final class MainActivity extends Activity {
     private String version(String p){try{return getPackageManager().getPackageInfo(p,0).versionName;}catch(Exception e){return "unavailable";}}
     private void begin(){
         if(busy||recording)return;busy=true;status="Подготовка";int g=generation.incrementAndGet();
-        events.set(0);drops.set(0);live.clear();storageFailed=false;started=SystemClock.elapsedRealtime();
+        events.set(0);drops.set(0);frames.set(0);live.clear();synchronized(parseLock){stream.clear();rpmEstimate=-1;lastRpmTime=0;}storageFailed=false;started=SystemClock.elapsedRealtime();
         disk.execute(()->{
             try{
                 pending.clear();File dir=new File(getFilesDir(),"logs");if(!dir.exists()&&!dir.mkdirs())throw new IOException("mkdir");
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 0.4");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 0.5");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -105,6 +110,7 @@ public final class MainActivity extends Activity {
                             if(strings!=null)for(String s:strings)lens.put(s==null?JSONObject.NULL:s.length());
                             j.put("ints",ints==null?JSONObject.NULL:a);j.put("floats",fl==null?JSONObject.NULL:f);j.put("string_lengths",strings==null?JSONObject.NULL:lens);
                             events.incrementAndGet();live.put(code,a.toString()+" / "+f.toString());enqueue(j);
+                            if(code==1019&&ints!=null&&recording&&generation.get()==g)decode(ints,g);
                         }
                     }catch(Exception e){if(recording&&generation.get()==g)note("callback_error",e.getClass().getSimpleName());}
                     if(reply!=null)reply.writeNoException();return true;
@@ -118,6 +124,32 @@ public final class MainActivity extends Activity {
             for(int c:codes){if(!recording||generation.get()!=g)break;register(c);Thread.sleep(60);}
             if(recording&&generation.get()==g){status="Слушаем CANBUS; подписок: "+subscriptions.size();note("service",status);}
         }catch(Exception e){note("ipc_error",e.getClass().getSimpleName()+": "+e.getMessage());ui.post(()->{if(recording&&generation.get()==g)end("ipc_error");});}
+    }
+    // Offline decoding of received bytes only, no service calls.
+    private void decode(int[] chunk,int g){
+        synchronized(parseLock){
+            if(!recording||generation.get()!=g)return;
+            for(int v:chunk){
+                if(v<0||v>255){stream.clear();continue;}
+                stream.add(v);
+                while(stream.size()>0){
+                    if(stream.get(0)!=46){stream.remove(0);continue;}
+                    if(stream.size()<3)break;
+                    int len=stream.get(2);
+                    if(len<1||len>128){stream.remove(0);continue;}
+                    int total=len+4;
+                    if(stream.size()<total)break;
+                    int sum=0;for(int i=1;i<total;i++)sum+=stream.get(i);
+                    if((sum&255)!=255){stream.remove(0);continue;}
+                    frames.incrementAndGet();
+                    if(stream.get(1)==125&&len==3&&stream.get(3)==10){
+                        int val=(stream.get(4)+256*stream.get(5))/4;
+                        if(val<=10000){rpmEstimate=val;lastRpmTime=SystemClock.elapsedRealtime();}
+                    }
+                    stream.subList(0,total).clear();
+                }
+            }
+        }
     }
     // Only toolkit module lookup and module register/unregister. No module cmd/get,
     // diagnostic requests, serial device access, system settings writes or root.
@@ -154,7 +186,7 @@ public final class MainActivity extends Activity {
     }
     private void close(){
         if(writer==null)return;
-        try{JSONObject j=row("summary");j.put("events",events.get());j.put("dropped",drops.get());j.put("storage_error",storageFailed);write(j.toString());}catch(Exception ignored){}
+        try{JSONObject j=row("summary");j.put("events",events.get());j.put("frames_checked",frames.get());j.put("dropped",drops.get());j.put("storage_error",storageFailed);write(j.toString());}catch(Exception ignored){}
         try{writer.close();}catch(Exception ignored){}writer=null;
     }
     private void mark(){
@@ -165,9 +197,9 @@ public final class MainActivity extends Activity {
     private void refresh(){
         state.setText(status+"  |  Событий: "+events.get()+"  |  Кодов: "+live.size()+"  |  Потерь: "+drops.get());
         start.setEnabled(!busy);stop.setEnabled(recording);marker.setEnabled(recording);save.setEnabled(!busy);
-        rpm.setText("RPM? [16]: "+(live.containsKey(16)?live.get(16):"—"));
-        speed.setText("Скорость? [14]: "+(live.containsKey(14)?live.get(14):"—"));
-        StringBuilder s=new StringBuilder();for(Map.Entry<Integer,String> e:live.entrySet()){s.append(e.getKey()).append(" | ").append(e.getValue()).append('\n');if(s.length()>16000)break;}raw.setText(s.length()==0?"Нет входящих данных":s.toString());
+        rpm.setText("RPM (тест): "+(recording&&rpmEstimate>=0&&SystemClock.elapsedRealtime()-lastRpmTime<2000?rpmEstimate+" об/мин":"—"));
+        speed.setText("Время записи: "+(recording?(SystemClock.elapsedRealtime()-started)/1000+" с":"—")+" | Пакетов: "+frames.get());
+        raw.setText(recording?"Идёт запись входящих событий. Не отвлекайтесь от дороги.":"После парковки нажмите «Сохранить TXT».");
         if(recording&&SystemClock.elapsedRealtime()-started>DURATION)end("time_limit");ui.postDelayed(tick,500);
     }
     private void export(){
@@ -243,5 +275,5 @@ public final class MainActivity extends Activity {
         });
     }
     @Override protected void onStop(){if(recording||(busy&&status.equals("Подготовка")))end("app_background");super.onStop();}
-    @Override protected void onDestroy(){ui.removeCallbacks(tick);if(busy)end("destroy");ipc.shutdown();disk.execute(()->{drain();close();});disk.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){ui.removeCallbacks(tick);if(recording||(busy&&status.equals("Подготовка")))end("destroy");ipc.shutdown();disk.execute(()->{drain();close();});disk.shutdown();super.onDestroy();}
 }
