@@ -46,9 +46,32 @@ public final class MainActivity extends Activity {
     private static final int PICK_UPDATE=84;
     private boolean updatePending=false, updateChecking=false;
     private int page=0,cockpit=0;
+    // Named update constants found in the user's OEM canbus APK, NOT a proven
+    // mapping for the installed Raise profile. Existing module 7 register only.
+    private static final int[] OEM_CODES={179,180,181,207,230,231,326,149,151,144,145};
+    private static final String[] OEM_LABELS={"OIL LIFE UNIT","OIL LIFE P/N","OIL LIFE RAW","VOLTAGE RAW","OUTSIDE TEMP","GEAR RAW","RANGE RAW","SPEED XP","RPM XP","SPEED WC","RPM WC"};
+    private final long[] oemTime=new long[OEM_CODES.length],oemCount=new long[OEM_CODES.length],oemChanges=new long[OEM_CODES.length];
+    private final int[] oemLast=new int[OEM_CODES.length],oemMin=new int[OEM_CODES.length],oemMax=new int[OEM_CODES.length];
+    private void resetOem(){synchronized(parseLock){Arrays.fill(oemTime,0);Arrays.fill(oemCount,0);Arrays.fill(oemChanges,0);}}
+    private void observeOem(int code,int[] values,long now){
+        if(values==null||values.length!=1)return;
+        for(int i=0;i<OEM_CODES.length;i++)if(code==OEM_CODES[i]){
+            int v=values[0];if(oemCount[i]==0){oemMin[i]=v;oemMax[i]=v;}else{if(oemLast[i]!=v)oemChanges[i]++;oemMin[i]=Math.min(oemMin[i],v);oemMax[i]=Math.max(oemMax[i],v);}
+            oemCount[i]++;oemTime[i]=now;oemLast[i]=v;break;
+        }
+    }
+    private JSONObject oemReport()throws JSONException{
+        JSONObject j=row("oem_channels");JSONArray a=new JSONArray();
+        synchronized(parseLock){for(int i=0;i<OEM_CODES.length;i++){
+            JSONObject q=new JSONObject();q.put("event",OEM_CODES[i]);q.put("oem_name",OEM_LABELS[i]);q.put("source_profile",(i==3||i>=9)?"Callback_0321_WC2_Honda_AllCom":"Callback_0298_XP1_2015SIYU_CRV");
+            q.put("samples",oemCount[i]);q.put("changes",oemChanges[i]);q.put("last",oemCount[i]>0?oemLast[i]:JSONObject.NULL);q.put("min",oemCount[i]>0?oemMin[i]:JSONObject.NULL);q.put("max",oemCount[i]>0?oemMax[i]:JSONObject.NULL);a.put(q);
+        }}
+        j.put("channels",a);j.put("verified_for_Raise",false);j.put("note","Stock APK constants only; profile applicability, unit and meaning must be verified. Zero or one initial callback does not prove a signal. No get/cmd.");return j;
+    }
+
     // Raw comparison only. Same validated incoming frames, no additional IPC.
     private static final String[] LAB_NAMES={"A  33/01 BE16","B  24 B1","C  7D/01 B1","D  D0 B0","E  29 S12","F  7D/08 S16"};
-    private static final String[] LAB_HINTS={"Вероятно расход","Статус • неизвестно","Статус • неизвестно","Статус • неизвестно","Руль • контроль","Руль • контроль"};
+    private static final String[] LAB_HINTS={"Вероятно расход","Связан с поворотником","Поворотники • проверено","Неизвестный статус","Реагирует на R","Руль • проверено"};
     private static final int LAB_N=80;
     private final int[][] labHistory=new int[6][LAB_N];
     private final long[] labAt=new long[6];
@@ -474,7 +497,7 @@ public final class MainActivity extends Activity {
     }
     private void observeBoost(int len,long now,int r,int sp,int type,int sub){
         observeMotion(now,r,sp);
-        if(type==125&&(sub==3||sub==8||sub==10)||type==41)return;
+        if(type==125&&(sub==1||sub==3||sub==8||sub==10)||type==41||type==36&&len==2||type==51&&(sub==1||sub==2))return;
         double[] dr=new double[BOOST_LAGS.length];for(int i=0;i<dr.length;i++)dr[i]=rpmSlope(now-BOOST_LAGS[i]);
         double acc=speedSlope(now);
         String prefix=Integer.toHexString(type)+"/"+len+((type==125||type==51)?"/"+sub:"");
@@ -502,13 +525,13 @@ public final class MainActivity extends Activity {
                 q.put("rpm_slope_lags",lag);double a=f.accel.r();q.put("speed_slope_r",Double.isNaN(a)?JSONObject.NULL:a);q.put("score_not_probability",f.rank());list.put(q);
             }
         }
-        j.put("candidates",list);j.put("verified_boost",false);j.put("method","field slope vs RPM slope, 0-1500 ms delays, moving samples, acceleration comparison; known speed/RPM/steering excluded from ranking only, raw log retained");return j;
+        j.put("candidates",list);j.put("verified_boost",false);j.put("method","field slope vs RPM slope, 0-1500 ms delays, moving samples, acceleration comparison; known speed/RPM/steering, turn signals, turn-associated 24/2 and trip/economy 33/01-02 excluded from ranking only; raw log retained");return j;
     }
     private void observeNumeric(int code,int[] values,float[] floats,int g){
         if(code==1019)return;
         synchronized(parseLock){
             if(!recording||generation.get()!=g)return;
-            long now=SystemClock.elapsedRealtime(),t=now-started;
+            long now=SystemClock.elapsedRealtime(),t=now-started;observeOem(code,values,now);
             int r=lastRpmTime>0&&now-lastRpmTime<1000?rpmEstimate:-1,sp=lastSpeedTime>0&&now-lastSpeedTime<1000?speedEstimate:-1;
             if(values!=null)for(int i=0;i<Math.min(values.length,32);i++)numeric("event/"+code+"/int"+i,values[i],t,r,sp);
             if(floats!=null)for(int i=0;i<Math.min(floats.length,32);i++)numeric("event/"+code+"/float"+i,floats[i],t,r,sp);
@@ -827,6 +850,7 @@ public final class MainActivity extends Activity {
         private void boostScreen(Canvas c,boolean rpmOk,int rev){
             heading(c,"BOOST LAB","6 сырых каналов • не давление • автоматический READ ONLY",35,79);
             text(c,"RPM "+(rpmOk?rev:"—")+"   |   KM/H "+(recording&&lastSpeedTime>0&&SystemClock.elapsedRealtime()-lastSpeedTime<2000?speedEstimate:"—"),972,80,17,ink,true,Paint.Align.RIGHT);
+            action(c,"OEM CHANNELS",742,110);
             for(int i=0;i<6;i++)boostLabCell(c,i,35+(i%3)*317,126+(i/3)*91);
             int n;float frac=0;boolean running;
             synchronized(boostTestLock){n=boostTests.size();running=activeBoost!=null;if(running)frac=Math.max(0,Math.min(1,(SystemClock.elapsedRealtime()-started-activeBoost.start)/5000f));}
@@ -837,6 +861,21 @@ public final class MainActivity extends Activity {
             l(c,"STOP: общий ZIP + отдельные тесты + BOOST-LAB.json. Наддув не подтверждён.",35,426,12,muted,false);
         }
 
+        private void oemScreen(Canvas c){
+            heading(c,"OEM CHANNELS","Штатные коды Honda XP / WC • проверяем совместимость с Raise",35,79);
+            int[] val=new int[OEM_CODES.length];long[] count=new long[OEM_CODES.length],changes=new long[OEM_CODES.length];
+            synchronized(parseLock){System.arraycopy(oemLast,0,val,0,val.length);System.arraycopy(oemCount,0,count,0,count.length);System.arraycopy(oemChanges,0,changes,0,changes.length);}
+            for(int i=0;i<OEM_CODES.length;i++){
+                float x=35+(i%4)*239,y=125+(i/4)*83;
+                l(c,OEM_LABELS[i]+" / "+OEM_CODES[i],x,y,13,muted,true);
+                l(c,count[i]>0?String.valueOf(val[i]):"—",x,y+34,28,ink,true);
+                l(c,count[i]==0?"нет callback":count[i]+" событий / "+changes[i]+" изм.",x,y+52,11,count[i]>1&&changes[i]>0?hot():muted,false);
+                rule(c,x,y+60,x+217);
+            }
+            l(c,"Это не подтверждённые измерения. 0 при подписке может быть значением по умолчанию.",35,382,13,muted,false);
+            action(c,"BOOST LAB / НАЗАД",35,420);
+            text(c,"STOP → OEM-channels.json",973,420,13,muted,true,Paint.Align.RIGHT);
+        }
         private void dashMetric(Canvas c,String name,String value,String unit,float x,float y,float end){
             l(c,name,x,y,15,muted,true);l(c,value,x,y+32,29,ink,true);
             text(c,unit,end-4,y+29,11,muted,false,Paint.Align.RIGHT);
@@ -963,7 +1002,8 @@ public final class MainActivity extends Activity {
             }else if(page==4&&y>=375){if(x<500)showFuel();else exportFuel();}
             else if(page==5&&y>=355){if(x<500)chooseBundle();else showMenu();}
             else if(page==6&&y>=375)showCircuit();
-            else if(page==8){if(y>=350&&y<397){if(x<600)startBoostTest();else boostReference();}}
+            else if(page==8){if(y>=92&&y<120&&x>=700)selectPage(9);else if(y>=350&&y<397){if(x<600)startBoostTest();else boostReference();}}
+            else if(page==9&&y>=395)selectPage(8);
             else if(page==7){if(y>=397){if(x<500)editTechOdo();else configureSpeedGps();}else if(y>=220){int i=(int)((x-20)/240)+4*(int)((y-220)/55);if(i>=0&&i<techNames.length)techEdit(i);}else if(y>=76){if(x<285)techEdit(0);else if(x<500)techEdit(5);else if(x<775)techEdit(6);else techEdit(1);}}
             else if(page==1&&y>=375)selectPage(4);
             else if(page==2&&y>=375)showMenu();
@@ -977,9 +1017,9 @@ public final class MainActivity extends Activity {
             int rev=rpmEstimate,vel=speedEstimate;if(rpmOk){float step=Math.min(1f,Math.max(.08f,(now-drawTime)/150f));smoothRpm=smoothRpm<0?rev:smoothRpm+(rev-smoothRpm)*step;}else smoothRpm=-1;drawTime=now;
             if(page!=0){
             poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
-            l(c,"HONDA PERFORMANCE",47,30,27,ink,true);l(c,"FK7   /   "+(page==1?"TRIP":page==2?"DIAGNOSTICS":page==4?"FUEL":page==5?"LOGS":page==6?"CIRCUIT":page==7?"TECHNICAL":page==8?"BOOST":"MODULES"),49,46,12,muted,true);
+            l(c,"HONDA PERFORMANCE",47,30,27,ink,true);l(c,"FK7   /   "+(page==1?"TRIP":page==2?"DIAGNOSTICS":page==4?"FUEL":page==5?"LOGS":page==6?"CIRCUIT":page==7?"TECHNICAL":page==8?"BOOST":page==9?"OEM CHANNELS":"MODULES"),49,46,12,muted,true);
             text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
-            text(c,"1.7.2   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            text(c,"1.7.3   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
             }
             if(page==0){
                 if(cockpit==1)trackCockpit(c,rpmOk,speedOk,rev,vel);else classicCockpit(c,rpmOk,speedOk,rev,vel);
@@ -1025,7 +1065,7 @@ public final class MainActivity extends Activity {
                 flatMetric(c,"GPS",circuitActive?"ON":"OFF",lastGpsAccuracy>=0?fmt(lastGpsAccuracy,1)+" м":"точность —",675,229);
                 rule(c,24,350,976);l(c,"Профиль трассы требует проверенной линии старт-финиш.",35,377,13,muted,false);
                 action(c,"ВЫБОР ТРАССЫ / START GPS",35,418);
-            }else if(page==7){technicalScreen(c);}else if(page==8){boostScreen(c,rpmOk,rev);}else{moduleScreen(c,rpmOk,rev);}
+            }else if(page==7){technicalScreen(c);}else if(page==8){boostScreen(c,rpmOk,rev);}else if(page==9){oemScreen(c);}else{moduleScreen(c,rpmOk,rev);}
             c.restore();if(recording&&isShown())postInvalidateDelayed(page==0?40:250);
         }
     }
@@ -1120,7 +1160,7 @@ public final class MainActivity extends Activity {
         @Override public int delete(android.net.Uri u,String s,String[] a){throw new UnsupportedOperationException();}
     }
     private void begin(){
-        if(busy||recording||updatePending||updateChecking)return;resetLab();synchronized(boostTestLock){boostTests.clear();activeBoost=null;}graphHead=graphSize=0;graphTime=graphFrames=0;getPreferences(MODE_PRIVATE).edit().remove("update_hold_version").apply();busy=true;status="Подготовка";int g=generation.incrementAndGet();
+        if(busy||recording||updatePending||updateChecking)return;resetLab();resetOem();synchronized(boostTestLock){boostTests.clear();activeBoost=null;}graphHead=graphSize=0;graphTime=graphFrames=0;getPreferences(MODE_PRIVATE).edit().remove("update_hold_version").apply();busy=true;status="Подготовка";int g=generation.incrementAndGet();
         synchronized(fuelLock){fuelCheckpoint=0;nextFuelCheckpoint=0;}
         synchronized(circuitLock){circuitPoints=new JSONArray();circuitLaps=new JSONArray();circuitStart=0;lapBest=-1;}
         events.set(0);drops.set(0);frames.set(0);live.clear();tripValues.clear();synchronized(parseLock){stream.clear();signals.clear();numericFields.clear();tempFields.clear();tempEngineStart=0;boostFields.clear();motion.clear();motionAt=0;boostRiseCount=0;rpmEstimate=-1;lastRpmTime=0;speedEstimate=-1;maxSpeed=-1;lastSpeedTime=0;distanceKm=0;observedSeconds=0;lastSpeedExact=-1;shownMaxRpm=-1;}smoothRpm=-1;nextBatterySample=0;androidMv=-1;storageFailed=false;started=SystemClock.elapsedRealtime();
@@ -1130,7 +1170,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.7.2 Boost Lab");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.7.3 OEM Channels");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);startSpeedGps();});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -1180,6 +1220,7 @@ public final class MainActivity extends Activity {
             for(int c:new int[]{14,16,1000,1005,1019})codes.add(c);
             for(int c=0;c<128;c++)if(c!=14&&c!=16)codes.add(c);
             for(int c=500;c<=559;c++)codes.add(c);
+            for(int c:OEM_CODES)if(!codes.contains(c))codes.add(c);
             for(int c:codes){if(!recording||generation.get()!=g)break;register(c);Thread.sleep(60);}
             if(recording&&generation.get()==g){status="Слушаем CANBUS; подписок: "+subscriptions.size();note("service",status);}
         }catch(Exception e){note("ipc_error",e.getClass().getSimpleName()+": "+e.getMessage());ui.post(()->{if(recording&&generation.get()==g)end("ipc_error");});}
@@ -1277,6 +1318,7 @@ public final class MainActivity extends Activity {
             out.putNextEntry(new java.util.zip.ZipEntry(log.getName().replace("Civic-CAN-","BOOST-report-")));
             out.write(boostReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
             writeBoostWindows(log,out);
+            out.putNextEntry(new java.util.zip.ZipEntry("OEM-channels.json"));out.write(oemReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
             out.putNextEntry(new java.util.zip.ZipEntry("BOOST-LAB.json"));out.write(labReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
             out.putNextEntry(new java.util.zip.ZipEntry("Temperature-report.txt"));out.write(temperatureReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
             out.putNextEntry(new java.util.zip.ZipEntry("Telemetry-report.txt"));out.write(telemetryReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
