@@ -46,6 +46,79 @@ public final class MainActivity extends Activity {
     private static final int PICK_UPDATE=84;
     private boolean updatePending=false, updateChecking=false;
     private int page=0,cockpit=0;
+    // Confirmed signal families; direction mapping and fuel scaling remain provisional.
+    private volatile int turnRaw=-1,steerRaw=0,fuelRaw=-1;
+    private volatile long turnAt=0,steerAt=0,fuelAt=0;
+    private int fuelMin=256,fuelMax=-1,fuelSamples=0;
+    private int badChecksum=0,badLength=0,discardedBytes=0;
+    private final JSONArray rejectedFrames=new JSONArray();
+    private IBinder obdModule;
+    private Binder obdCallback;
+    private final ArrayList<Integer> obdSubs=new ArrayList<>();
+    private final int[] obdCodes={1000,1001};
+    private final long[] obdCount=new long[2];
+    private final String[] obdLast={"—","—"};
+    private volatile String obdState="Не проверено";
+    private void resetDeep(){
+        synchronized(parseLock){turnRaw=-1;steerRaw=0;fuelRaw=-1;turnAt=steerAt=fuelAt=0;fuelMin=256;fuelMax=-1;fuelSamples=0;badChecksum=badLength=discardedBytes=0;
+            while(rejectedFrames.length()>0)rejectedFrames.remove(rejectedFrames.length()-1);
+            Arrays.fill(obdCount,0);Arrays.fill(obdLast,"—");obdState="Не проверено";
+        }
+    }
+    private void rejectFrame(String why,int count){
+        if(rejectedFrames.length()>=160)return;
+        try{JSONObject j=row("rejected_frame");j.put("reason",why);JSONArray a=new JSONArray();for(int i=0;i<Math.min(count,Math.min(stream.size(),132));i++)a.put(stream.get(i));j.put("bytes",a);rejectedFrames.put(j);}catch(Exception ignored){}
+    }
+    private void observeDeep(int type,int len,int sub,long now){
+        if(type==125&&len==2&&sub==1){turnRaw=stream.get(4);turnAt=now;}
+        if(type==125&&len==3&&sub==8){steerRaw=(short)(stream.get(4)+256*stream.get(5));steerAt=now;}
+        if(type==51&&len==6&&sub==3){int v=stream.get(4);fuelRaw=v;fuelAt=now;fuelSamples++;fuelMin=Math.min(fuelMin,v);fuelMax=Math.max(fuelMax,v);}
+    }
+    private String fuelRawText(){return fuelAt>0?String.valueOf(fuelRaw):"—";}
+    private String steerText(){return recording&&steerAt>0&&SystemClock.elapsedRealtime()-steerAt<2000?String.valueOf(steerRaw):"—";}
+    // Module 12 metadata only, as documented by FYT transport audit. No OBD poll.
+    // Lookup and subscribe/unsubscribe only; no module cmd/get or serial access.
+    private void subscribeObdMetadata(IBinder toolkit,int g){
+        if(!recording||generation.get()!=g)return;
+        try{
+            Parcel p=Parcel.obtain(),r=Parcel.obtain();
+            try{p.writeInterfaceToken(TK);p.writeInt(12);if(!toolkit.transact(1,p,r,0))throw new RemoteException("OBD unavailable");r.readException();obdModule=r.readStrongBinder();}finally{p.recycle();r.recycle();}
+            if(obdModule==null||!MOD.equals(obdModule.getInterfaceDescriptor()))throw new RemoteException("OBD module mismatch");
+            obdCallback=new Binder(){
+                {attachInterface(null,CB);}
+                @Override protected boolean onTransact(int t,Parcel data,Parcel reply,int flags)throws RemoteException{
+                    if(t==INTERFACE_TRANSACTION){if(reply!=null)reply.writeString(CB);return true;}
+                    if(t!=1)return super.onTransact(t,data,reply,flags);
+                    try{data.enforceInterface(CB);int code=data.readInt();int[] ints=data.createIntArray();float[] fl=data.createFloatArray();String[] strings=data.createStringArray();
+                        synchronized(parseLock){if(recording&&generation.get()==g&&(code==1000||code==1001)){
+                            int i=code-1000;JSONArray a=new JSONArray(),f=new JSONArray(),lens=new JSONArray();
+                            if(ints!=null)for(int v:ints)a.put(v);if(fl!=null)for(float v:fl)f.put(Float.isFinite(v)?(double)v:JSONObject.NULL);
+                            if(strings!=null)for(String st:strings)lens.put(st==null?JSONObject.NULL:st.length());
+                            JSONObject j=row("update");j.put("module",12);j.put("code",code);j.put("ints",ints==null?JSONObject.NULL:a);j.put("floats",fl==null?JSONObject.NULL:f);j.put("string_lengths",strings==null?JSONObject.NULL:lens);
+                            obdCount[i]++;obdLast[i]=a.toString()+" / "+f.toString();enqueue(j);
+                        }}
+                    }catch(Exception e){if(recording&&generation.get()==g)note("obd_callback_error",e.getClass().getSimpleName());}
+                    if(reply!=null)reply.writeNoException();return true;
+                }
+            };
+            for(int code:obdCodes){if(!recording||generation.get()!=g)break;Parcel q=Parcel.obtain();try{q.writeInterfaceToken(MOD);q.writeStrongBinder(obdCallback);q.writeInt(code);q.writeInt(1);if(obdModule.transact(3,q,null,IBinder.FLAG_ONEWAY))obdSubs.add(code);}finally{q.recycle();}}
+            obdState="Подписки: "+obdSubs.size()+" / 2";note("obd_probe",obdState);
+        }catch(Exception e){obdState="Недоступно: "+e.getClass().getSimpleName();if(recording&&generation.get()==g)note("obd_probe",obdState);}
+    }
+    private void unsubscribeObdMetadata(){
+        if(obdModule!=null&&obdCallback!=null)for(int code:obdSubs){Parcel p=Parcel.obtain();try{p.writeInterfaceToken(MOD);p.writeStrongBinder(obdCallback);p.writeInt(code);obdModule.transact(4,p,null,IBinder.FLAG_ONEWAY);}catch(Exception ignored){}finally{p.recycle();}}
+        obdSubs.clear();obdModule=null;obdCallback=null;
+    }
+    private JSONObject deepReport()throws JSONException{
+        JSONObject j=row("deep_telemetry");synchronized(parseLock){
+            j.put("turn_mask_7d_01",turnAt>0?turnRaw:JSONObject.NULL);j.put("steering_signed_le16_7d_08",steerAt>0?steerRaw:JSONObject.NULL);
+            j.put("fuel_33_03_byte1_last",fuelSamples>0?fuelRaw:JSONObject.NULL);j.put("fuel_33_03_samples",fuelSamples);j.put("fuel_min",fuelSamples>0?fuelMin:JSONObject.NULL);j.put("fuel_max",fuelSamples>0?fuelMax:JSONObject.NULL);
+            j.put("bad_checksum",badChecksum);j.put("bad_length",badLength);j.put("discarded_bytes",discardedBytes);j.put("rejected_examples",rejectedFrames);
+            JSONArray a=new JSONArray();for(int i=0;i<2;i++){JSONObject q=new JSONObject();q.put("module",12);q.put("code",obdCodes[i]);q.put("samples",obdCount[i]);q.put("last_arrays",obdLast[i]);a.put(q);}j.put("obd_metadata",a);j.put("obd_status",obdState);
+        }
+        j.put("note","Steering raw units; indicator directions provisional; fuel raw not percent/liters; OBD metadata not pressure or proof of hardware. Rejected frames not decoded as measurements. No vehicle requests.");return j;
+    }
+
     // Named update constants found in the user's OEM canbus APK, NOT a proven
     // mapping for the installed Raise profile. Existing module 7 register only.
     private static final int[] OEM_CODES={179,180,181,207,230,231,326,149,151,144,145};
@@ -554,6 +627,7 @@ public final class MainActivity extends Activity {
         int r=lastRpmTime>0&&now-lastRpmTime<1000?rpmEstimate:-1;
         int sp=lastSpeedTime>0&&now-lastSpeedTime<1000?speedEstimate:-1;
         int type=stream.get(1),sub=stream.get(3);
+        observeDeep(type,len,sub,now);
         observeLab(type,len,sub,now);
         observeBoost(len,now,r,sp,type,sub);
         observeTemperature(len,now,r,type,sub);
@@ -850,7 +924,7 @@ public final class MainActivity extends Activity {
         private void boostScreen(Canvas c,boolean rpmOk,int rev){
             heading(c,"BOOST LAB","6 сырых каналов • не давление • автоматический READ ONLY",35,79);
             text(c,"RPM "+(rpmOk?rev:"—")+"   |   KM/H "+(recording&&lastSpeedTime>0&&SystemClock.elapsedRealtime()-lastSpeedTime<2000?speedEstimate:"—"),972,80,17,ink,true,Paint.Align.RIGHT);
-            action(c,"OEM CHANNELS",742,110);
+            action(c,"DEEP",575,110);action(c,"OEM CHANNELS",742,110);
             for(int i=0;i<6;i++)boostLabCell(c,i,35+(i%3)*317,126+(i/3)*91);
             int n;float frac=0;boolean running;
             synchronized(boostTestLock){n=boostTests.size();running=activeBoost!=null;if(running)frac=Math.max(0,Math.min(1,(SystemClock.elapsedRealtime()-started-activeBoost.start)/5000f));}
@@ -875,6 +949,32 @@ public final class MainActivity extends Activity {
             l(c,"Это не подтверждённые измерения. 0 при подписке может быть значением по умолчанию.",35,382,13,muted,false);
             action(c,"BOOST LAB / НАЗАД",35,420);
             text(c,"STOP → OEM-channels.json",973,420,13,muted,true,Paint.Align.RIGHT);
+        }
+        private void deepScreen(Canvas c){
+            heading(c,"DEEP TELEMETRY","Входящие данные • модуль 7 и метаданные модуля 12",35,79);
+            flatMetric(c,"РУЛЬ 7D/08",steerText(),"signed raw • без калибровки",35,121);
+            flatMetric(c,"ПОВОРОТ 7D/01",turnAt>0?String.valueOf(turnRaw):"—","маска • последнее",360,121);
+            flatMetric(c,"ТОПЛИВО 33/03",fuelRawText(),"raw • не % и не литры",685,121);
+            rule(c,24,188,976);
+            String a,b;long na,nb;int errors,lengths,discard;
+            synchronized(parseLock){a=obdLast[0];b=obdLast[1];na=obdCount[0];nb=obdCount[1];errors=badChecksum;lengths=badLength;discard=discardedBytes;}
+            l(c,"OBD 12 • "+obdState,35,212,17,ink,true);
+            l(c,"1000   "+a,35,240,15,muted,true);l(c,"Событий: "+na,35,260,12,muted,false);
+            l(c,"1001   "+b,510,240,15,muted,true);l(c,"Событий: "+nb,510,260,12,muted,false);
+            rule(c,24,279,976);
+            flatMetric(c,"CHECKSUM",String.valueOf(errors),"ошибки пакетов",35,302);
+            flatMetric(c,"LENGTH",String.valueOf(lengths),"ошибки длины",360,302);
+            flatMetric(c,"RESYNC",String.valueOf(discard),"отброшено байтов",685,302);
+            l(c,"OBD: только подписка на метаданные. BOOST, температура, напряжение пока не найдены.",35,382,13,muted,false);
+            action(c,"BOOST LAB / НАЗАД",35,420);
+            text(c,"STOP → DEEP-telemetry.json",973,420,13,muted,true,Paint.Align.RIGHT);
+        }
+        private void turnIndicators(Canvas c,float y){
+            boolean fresh=recording&&turnAt>0&&SystemClock.elapsedRealtime()-turnAt<2000;
+            int left=fresh&&(turnRaw&16)!=0?accent:edge,right=fresh&&(turnRaw&8)!=0?accent:edge;
+            poly(c,left,392,y,407,y-8,407,y-3,424,y-3,424,y+3,407,y+3,407,y+8);
+            poly(c,right,608,y,593,y-8,593,y-3,576,y-3,576,y+3,593,y+3,593,y+8);
+            mid(c,"TURN* / "+(fresh?String.valueOf(turnRaw):"—"),500,y+4,10,muted,false);
         }
         private void dashMetric(Canvas c,String name,String value,String unit,float x,float y,float end){
             l(c,name,x,y,15,muted,true);l(c,value,x,y+32,29,ink,true);
@@ -960,7 +1060,7 @@ public final class MainActivity extends Activity {
             l(c,"OIL LIFE",27,145,14,muted,true);l(c,oilLabel(),27,177,28,hot(),true);l(c,"Ручной остаток • по журналу",27,194,10,muted,false);
             if(civicProfile!=null){fill(Color.WHITE);p.setFilterBitmap(true);c.drawBitmap(civicProfile,null,new RectF(285,91,774,207),p);p.setFilterBitmap(false);}
             else{l(c,"CIVIC FK7",390,158,30,muted,true);}
-            l(c,"ТЕХРЕВИЗИЯ",811,140,12,muted,true);l(c,"ОСМОТР",811,164,19,ink,true);l(c,"По данным владельца",811,181,11,muted,false);
+            l(c,"ТЕХРЕВИЗИЯ",811,140,12,muted,true);l(c,"ОСМОТР",811,164,19,ink,true);l(c,"По данным владельца",811,181,11,muted,false);l(c,"РУЛЬ RAW: "+steerText(),811,202,12,ink,true);
             rule(c,24,211,976);
             for(int i=0;i<techNames.length;i++){float x=24+(i%4)*240,y=220+(i/4)*55;
                 techIcon(c,i,x+1,y+9);line(c,x+39,y+6,x+31,y+43,hot(),1.4f);
@@ -1002,8 +1102,8 @@ public final class MainActivity extends Activity {
             }else if(page==4&&y>=375){if(x<500)showFuel();else exportFuel();}
             else if(page==5&&y>=355){if(x<500)chooseBundle();else showMenu();}
             else if(page==6&&y>=375)showCircuit();
-            else if(page==8){if(y>=92&&y<120&&x>=700)selectPage(9);else if(y>=350&&y<397){if(x<600)startBoostTest();else boostReference();}}
-            else if(page==9&&y>=395)selectPage(8);
+            else if(page==8){if(y>=92&&y<120&&x>=700)selectPage(9);else if(y>=92&&y<120&&x>=550)selectPage(10);else if(y>=350&&y<397){if(x<600)startBoostTest();else boostReference();}}
+            else if((page==9||page==10)&&y>=395)selectPage(8);
             else if(page==7){if(y>=397){if(x<500)editTechOdo();else configureSpeedGps();}else if(y>=220){int i=(int)((x-20)/240)+4*(int)((y-220)/55);if(i>=0&&i<techNames.length)techEdit(i);}else if(y>=76){if(x<285)techEdit(0);else if(x<500)techEdit(5);else if(x<775)techEdit(6);else techEdit(1);}}
             else if(page==1&&y>=375)selectPage(4);
             else if(page==2&&y>=375)showMenu();
@@ -1017,12 +1117,12 @@ public final class MainActivity extends Activity {
             int rev=rpmEstimate,vel=speedEstimate;if(rpmOk){float step=Math.min(1f,Math.max(.08f,(now-drawTime)/150f));smoothRpm=smoothRpm<0?rev:smoothRpm+(rev-smoothRpm)*step;}else smoothRpm=-1;drawTime=now;
             if(page!=0){
             poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
-            l(c,"HONDA PERFORMANCE",47,30,27,ink,true);l(c,"FK7   /   "+(page==1?"TRIP":page==2?"DIAGNOSTICS":page==4?"FUEL":page==5?"LOGS":page==6?"CIRCUIT":page==7?"TECHNICAL":page==8?"BOOST":page==9?"OEM CHANNELS":"MODULES"),49,46,12,muted,true);
+            l(c,"HONDA PERFORMANCE",47,30,27,ink,true);l(c,"FK7   /   "+(page==1?"TRIP":page==2?"DIAGNOSTICS":page==4?"FUEL":page==5?"LOGS":page==6?"CIRCUIT":page==7?"TECHNICAL":page==8?"BOOST":page==9?"OEM CHANNELS":page==10?"DEEP TELEMETRY":"MODULES"),49,46,12,muted,true);
             text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
-            text(c,"1.7.3   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            text(c,"1.7.4   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
             }
             if(page==0){
-                if(cockpit==1)trackCockpit(c,rpmOk,speedOk,rev,vel);else classicCockpit(c,rpmOk,speedOk,rev,vel);
+                if(cockpit==1){trackCockpit(c,rpmOk,speedOk,rev,vel);turnIndicators(c,145);}else{classicCockpit(c,rpmOk,speedOk,rev,vel);turnIndicators(c,21);}
                 mid(c,cockpit==0?"‹   ●  ○   ›":"‹   ○  ●   ›",500,438,12,muted,true);
             }else if(page==1){
                 heading(c,"Trip","Скорость по CAN • последние 60 с",35,82);graph(c,graphSpeed,35,119,580,164,60,false);
@@ -1052,6 +1152,7 @@ public final class MainActivity extends Activity {
                 flatMetric(c,"СРЕДНИЙ РАСХОД",consumption(101,106),"л/100 км • TEYES",35,299);
                 flatMetric(c,"ЗАПАС ХОДА*",remaining(),"км • сверить",350,299);
                 double used=visualFuel.optDouble("estimated_fuel_used_since_last_fill_liters",Double.NaN);flatMetric(c,"ИЗРАСХОДОВАНО",Double.isFinite(used)?fmt(used,2):"—","л • оценка",675,299);
+                l(c,"33/03 RAW: "+fuelRawText()+"  (не %)",35,369,13,hot(),true);
                 action(c,"ИСТОРИЯ / + ЗАПРАВКА",35,414);action(c,"ЭКСПОРТ",675,414);
             }else if(page==5){
                 heading(c,"Logs","Частота CAN-пакетов • текущая сессия",35,82);graph(c,graphCan,35,115,930,147,20,true);
@@ -1065,7 +1166,7 @@ public final class MainActivity extends Activity {
                 flatMetric(c,"GPS",circuitActive?"ON":"OFF",lastGpsAccuracy>=0?fmt(lastGpsAccuracy,1)+" м":"точность —",675,229);
                 rule(c,24,350,976);l(c,"Профиль трассы требует проверенной линии старт-финиш.",35,377,13,muted,false);
                 action(c,"ВЫБОР ТРАССЫ / START GPS",35,418);
-            }else if(page==7){technicalScreen(c);}else if(page==8){boostScreen(c,rpmOk,rev);}else if(page==9){oemScreen(c);}else{moduleScreen(c,rpmOk,rev);}
+            }else if(page==7){technicalScreen(c);}else if(page==8){boostScreen(c,rpmOk,rev);}else if(page==9){oemScreen(c);}else if(page==10){deepScreen(c);}else{moduleScreen(c,rpmOk,rev);}
             c.restore();if(recording&&isShown())postInvalidateDelayed(page==0?40:250);
         }
     }
@@ -1160,7 +1261,7 @@ public final class MainActivity extends Activity {
         @Override public int delete(android.net.Uri u,String s,String[] a){throw new UnsupportedOperationException();}
     }
     private void begin(){
-        if(busy||recording||updatePending||updateChecking)return;resetLab();resetOem();synchronized(boostTestLock){boostTests.clear();activeBoost=null;}graphHead=graphSize=0;graphTime=graphFrames=0;getPreferences(MODE_PRIVATE).edit().remove("update_hold_version").apply();busy=true;status="Подготовка";int g=generation.incrementAndGet();
+        if(busy||recording||updatePending||updateChecking)return;resetLab();resetOem();resetDeep();synchronized(boostTestLock){boostTests.clear();activeBoost=null;}graphHead=graphSize=0;graphTime=graphFrames=0;getPreferences(MODE_PRIVATE).edit().remove("update_hold_version").apply();busy=true;status="Подготовка";int g=generation.incrementAndGet();
         synchronized(fuelLock){fuelCheckpoint=0;nextFuelCheckpoint=0;}
         synchronized(circuitLock){circuitPoints=new JSONArray();circuitLaps=new JSONArray();circuitStart=0;lapBest=-1;}
         events.set(0);drops.set(0);frames.set(0);live.clear();tripValues.clear();synchronized(parseLock){stream.clear();signals.clear();numericFields.clear();tempFields.clear();tempEngineStart=0;boostFields.clear();motion.clear();motionAt=0;boostRiseCount=0;rpmEstimate=-1;lastRpmTime=0;speedEstimate=-1;maxSpeed=-1;lastSpeedTime=0;distanceKm=0;observedSeconds=0;lastSpeedExact=-1;shownMaxRpm=-1;}smoothRpm=-1;nextBatterySample=0;androidMv=-1;storageFailed=false;started=SystemClock.elapsedRealtime();
@@ -1170,7 +1271,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.7.3 OEM Channels");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.7.4 Deep Telemetry");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7 + module 12 metadata");write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);startSpeedGps();});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -1222,7 +1323,7 @@ public final class MainActivity extends Activity {
             for(int c=500;c<=559;c++)codes.add(c);
             for(int c:OEM_CODES)if(!codes.contains(c))codes.add(c);
             for(int c:codes){if(!recording||generation.get()!=g)break;register(c);Thread.sleep(60);}
-            if(recording&&generation.get()==g){status="Слушаем CANBUS; подписок: "+subscriptions.size();note("service",status);}
+            if(recording&&generation.get()==g){status="Слушаем CANBUS; подписок: "+subscriptions.size();note("service",status);subscribeObdMetadata(b,g);}
         }catch(Exception e){note("ipc_error",e.getClass().getSimpleName()+": "+e.getMessage());ui.post(()->{if(recording&&generation.get()==g)end("ipc_error");});}
     }
     // Offline decoding of received bytes only, no service calls.
@@ -1230,17 +1331,17 @@ public final class MainActivity extends Activity {
         synchronized(parseLock){
             if(!recording||generation.get()!=g)return;
             for(int v:chunk){
-                if(v<0||v>255){stream.clear();continue;}
+                if(v<0||v>255){discardedBytes+=stream.size()+1;rejectFrame("invalid_byte",stream.size());stream.clear();continue;}
                 stream.add(v);
                 while(stream.size()>0){
-                    if(stream.get(0)!=46){stream.remove(0);continue;}
+                    if(stream.get(0)!=46){discardedBytes++;stream.remove(0);continue;}
                     if(stream.size()<3)break;
                     int len=stream.get(2);
-                    if(len<1||len>128){stream.remove(0);continue;}
+                    if(len<1||len>128){badLength++;rejectFrame("length",3);stream.remove(0);continue;}
                     int total=len+4;
                     if(stream.size()<total)break;
                     int sum=0;for(int i=1;i<total;i++)sum+=stream.get(i);
-                    if((sum&255)!=255){stream.remove(0);continue;}
+                    if((sum&255)!=255){badChecksum++;rejectFrame("checksum",total);stream.remove(0);continue;}
                     frames.incrementAndGet();
                     if(stream.get(1)==125&&len==3&&stream.get(3)==10){
                         int val=(stream.get(4)+256*stream.get(5))/4;
@@ -1265,6 +1366,7 @@ public final class MainActivity extends Activity {
         finally{p.recycle();}
     }
     private void unsubscribe(){
+        unsubscribeObdMetadata();
         if(module!=null&&callback!=null)for(int code:subscriptions){
             Parcel p=Parcel.obtain();try{p.writeInterfaceToken(MOD);p.writeStrongBinder(callback);p.writeInt(code);module.transact(4,p,null,IBinder.FLAG_ONEWAY);}
             catch(Exception ignored){}finally{p.recycle();}
@@ -1318,6 +1420,7 @@ public final class MainActivity extends Activity {
             out.putNextEntry(new java.util.zip.ZipEntry(log.getName().replace("Civic-CAN-","BOOST-report-")));
             out.write(boostReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
             writeBoostWindows(log,out);
+            out.putNextEntry(new java.util.zip.ZipEntry("DEEP-telemetry.json"));out.write(deepReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
             out.putNextEntry(new java.util.zip.ZipEntry("OEM-channels.json"));out.write(oemReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
             out.putNextEntry(new java.util.zip.ZipEntry("BOOST-LAB.json"));out.write(labReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
             out.putNextEntry(new java.util.zip.ZipEntry("Temperature-report.txt"));out.write(temperatureReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
