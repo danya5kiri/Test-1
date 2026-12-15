@@ -538,7 +538,7 @@ public final class MainActivity extends Activity {
         nav.setGravity(android.view.Gravity.CENTER_VERTICAL);
         nav.setPadding(dp(8),dp(2),dp(8),dp(4));
         for(Button v:new Button[]{instruments,menu,trackNav,technical,stop,update,theme}){
-            v.setTextSize(14);v.setTypeface(Typeface.create("sans-serif-condensed",Typeface.BOLD_ITALIC));
+            v.setTextSize(14);v.setTypeface(Typeface.create("sans-serif-medium",Typeface.ITALIC));
             v.setLetterSpacing(0.06f);v.setSingleLine(true);v.setMinHeight(0);v.setMinimumHeight(0);v.setMinWidth(0);v.setMinimumWidth(0);
             v.setPadding(0,0,0,0);v.setGravity(android.view.Gravity.CENTER);
             v.setStateListAnimator(null);
@@ -925,7 +925,8 @@ public final class MainActivity extends Activity {
     private final class Dashboard extends View {
         private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Typeface normal=Typeface.create("sans-serif",Typeface.NORMAL);
-        private final Typeface heavy=Typeface.create("sans-serif-condensed",Typeface.BOLD_ITALIC);
+        private final Typeface heavy=Typeface.create("sans-serif-medium",Typeface.ITALIC);
+        private final Typeface raceDigits=Typeface.create("sans-serif-black",Typeface.ITALIC);
         private int ink,muted,red,edge,base,panel,accent;
         private float swipeX,swipeY;
         private float viewScale=1,offsetX,offsetY;
@@ -937,6 +938,10 @@ public final class MainActivity extends Activity {
         private void text(Canvas c,String s,float x,float y,float size,int color,boolean bold,Paint.Align align){fill(color);p.setTypeface(bold?heavy:normal);p.setTextSize(size);p.setTextAlign(align);c.drawText(s,x,y,p);}
         private void l(Canvas c,String s,float x,float y,float size,int color,boolean b){text(c,s,x,y,size,color,b,Paint.Align.LEFT);}
         private void mid(Canvas c,String s,float x,float y,float size,int color,boolean b){text(c,s,x,y,size,color,b,Paint.Align.CENTER);}
+        private void racingNumber(Canvas c,String s,float x,float y,float size,int color){fill(color);p.setTypeface(raceDigits);p.setTextAlign(Paint.Align.CENTER);p.setTextSize(size);p.setTextSkewX(-.07f);c.drawText(s,x,y,p);p.setTextSkewX(0);}
+        private void freeAction(Canvas c,String name,float x,float y,float w,boolean active){mid(c,name,x+w/2,y+20,15,active?hot():ink,true);if(active)glowLine(c,x+w*.20f,y+28,x+w*.80f);}
+        private void fadedRule(Canvas c,float x,float y,float end){fill(hot());p.setShader(new LinearGradient(x,y,end,y,new int[]{0x00ff344c,night?0xffff344c:0xffc91632,0x00ff344c},null,Shader.TileMode.CLAMP));p.setStrokeWidth(1.7f);c.drawLine(x,y,end,y,p);p.setShader(null);}
+        private void homeTurns(Canvas c){boolean fresh=recording&&turnAt>0&&SystemClock.elapsedRealtime()-turnAt<2000;int left=fresh&&(turnRaw&16)!=0?accent:edge,right=fresh&&(turnRaw&8)!=0?accent:edge;poly(c,left,270,18,282,10,282,14,297,14,297,22,282,22,282,26);poly(c,right,730,18,718,10,718,14,703,14,703,22,718,22,718,26);}
         private void line(Canvas c,float x,float y,float xx,float yy,int color,float w){fill(color);p.setStrokeWidth(w);c.drawLine(x,y,xx,yy,p);}
         private void poly(Canvas c,int color,float... xy){fill(color);Path path=new Path();path.moveTo(xy[0],xy[1]);for(int i=2;i<xy.length;i+=2)path.lineTo(xy[i],xy[i+1]);path.close();c.drawPath(path,p);}
         private void card(Canvas c,float x,float y,float w,float h){
@@ -1164,7 +1169,7 @@ public final class MainActivity extends Activity {
             else{c.drawRoundRect(x+5,y+2,x+15,y+22,2,2,p);c.drawRect(x+20,y+7,x+30,y+22,p);}
             p.setStyle(Paint.Style.FILL);
         }
-        private void glowLine(Canvas c,float x,float y,float end){line(c,x,y,end,y,night?0x55ff153e:0x33c91632,5);line(c,x,y,end,y,hot(),1.7f);}
+        private void glowLine(Canvas c,float x,float y,float end){line(c,x,y,end,y,night?0x30ff153e:0x20c91632,5);fadedRule(c,x,y,end);}
         private void gMeter(Canvas c,float x,float y,float r){
             boolean gx=gLatFresh(),gy=gLongFresh();fill(edge);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1);
             for(int i=1;i<=3;i++)c.drawCircle(x,y,r*i/3,p);p.setStyle(Paint.Style.FILL);
@@ -1189,10 +1194,10 @@ public final class MainActivity extends Activity {
                 if(i%2==0){line(c,xx,yy+7,xx,yy+(i%10==0?15:11),muted,1);if(i%10==0)mid(c,String.valueOf(i/10),xx,yy+29,15,ink,true);}
                 lastX=xx;lastY=yy;
             }
-            mid(c,speedOk?String.valueOf(vel):gpsFresh()?fmt(gpsKmh,0):"—",494,184,100,ink,true);
+            racingNumber(c,speedOk?String.valueOf(vel):gpsFresh()?fmt(gpsKmh,0):"—",494,184,106,ink);
             mid(c,speedOk?"km/h • CAN":gpsFresh()?"km/h • GPS":"km/h",494,205,15,muted,true);
-            mid(c,rpmOk?String.valueOf(rev):"—",800,179,60,ink,true);mid(c,"r/min",800,201,14,muted,true);
-            turnIndicators(c,119);
+            racingNumber(c,rpmOk?String.valueOf(rev):"—",800,179,60,ink);mid(c,"r/min",800,201,14,muted,true);
+            homeTurns(c);
             Path q=new Path();q.moveTo(20,224);q.lineTo(365,224);q.cubicTo(385,224,391,241,417,241);q.lineTo(576,241);q.cubicTo(604,241,611,224,635,224);q.lineTo(980,224);
             fill(night?0x60ff163d:0x30c91632);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(8);c.drawPath(q,p);p.setColor(hot());p.setStrokeWidth(2);c.drawPath(q,p);p.setStyle(Paint.Style.FILL);
             l(c,"LAP",25,286,16,muted,true);l(c,lapStart>0?fmt((SystemClock.elapsedRealtime()-lapStart)/1000.0,2)+" s":"—",25,323,29,ink,true);
@@ -1224,22 +1229,25 @@ public final class MainActivity extends Activity {
             l(c,state,30,407,15,ink,true);l(c,"Замеры CAN • закрытая трасса • не сертифицированный хронометраж",30,429,11,muted,false);
         }
         private void technicalScreen(Canvas c){
-            l(c,"OIL LIFE / "+oilLabel(),565,85,21,ink,true);l(c,"Остаток по журналу • не датчик",565,105,12,muted,false);
-            art(c,civicProfile,545,115,430,245);
-            for(int j=0;j<6;j++){int i=techSheet*6+j;float y=76+j*50;techIcon(c,i,30,y+2);l(c,techNames[i],83,y+13,17,ink,true);String v=techValue(i);if(v.length()>18)v=v.substring(0,17)+"…";chip(c,v,340,y-7,177,false);glowLine(c,24,y+31,525);}
-            l(c,"Осмотр владельца • без чтения DTC",565,370,12,muted,false);l(c,"РУЛЬ RAW: "+steerText(),565,389,14,ink,true);
-            chip(c,techSheet==0?"ДАЛЕЕ 1/2":"НАЗАД 2/2",25,404,190,false);chip(c,"ОДОМЕТР",235,404,220,false);chip(c,"GPS НАСТРОЙКА",565,404,410,false);
+            l(c,"OIL LIFE",552,80,14,muted,true);racingNumber(c,oilLabel(),758,111,35,ink);
+            mid(c,"Остаток по журналу • не датчик",758,129,12,muted,false);
+            art(c,civicProfile,527,132,463,224);
+            for(int j=0;j<6;j++){int i=techSheet*6+j;float y=76+j*50;techIcon(c,i,30,y+2);l(c,techNames[i],83,y+13,18,ink,true);String v=techValue(i);if(v.length()>18)v=v.substring(0,17)+"…";
+                text(c,v,505,y+13,17,i==0?hot():ink,true,Paint.Align.RIGHT);fadedRule(c,25,y+31,512);}
+            l(c,"Осмотр владельца • без чтения DTC",548,370,12,muted,false);l(c,"РУЛЬ RAW: "+steerText(),548,389,14,ink,true);
+            freeAction(c,techSheet==0?"ДАЛЕЕ 1/2  ›":"‹  НАЗАД 2/2",25,404,190,true);freeAction(c,"ОДОМЕТР",235,404,220,false);freeAction(c,"GPS НАСТРОЙКА",565,404,410,false);
         }
         private void moduleScreen(Canvas c,boolean rpmOk,int rev){
-            chip(c,"3D",310,62,185,!moduleG);chip(c,"G-METER",505,62,185,moduleG);
-            if(moduleG)gMeter(c,500,219,91);else art(c,rearProfile,290,104,420,252);
+            freeAction(c,"3D",310,62,185,!moduleG);freeAction(c,"G-METER",505,62,185,moduleG);
+            if(moduleG)gMeter(c,500,219,91);else art(c,rearProfile,275,100,450,258);
             String[] a=moduleLive?new String[]{"RPM","TRIP A","AVG","RANGE","STEER","FUEL RAW"}:new String[]{"COOLANT","OIL TEMP","OIL PRESS","OUTSIDE","INTAKE TEMP","BOOST"};
             String[] b=moduleLive?new String[]{rpmOk?String.valueOf(rev):"—",tripDistance(),consumption(101,106),remaining(),steerText(),fuelRawText()}:new String[]{"—","—","—","—","—","—"};
             String[] u=moduleLive?new String[]{"r/min","km","l/100 km","km","raw","raw"}:new String[]{"°C","°C","kPa","°C","°C","bar"};
-            for(int i=0;i<6;i++){float xx=i<3?30:735,yy=115+(i%3)*78;flatMetric(c,a[i],b[i],u[i],xx,yy);glowLine(c,xx,yy+57,xx+230);}
-            chip(c,moduleLive?"ENGINE DATA":"LIVE DATA",30,355,210,false);chip(c,"FUEL / TRIP",760,355,210,false);
+            for(int i=0;i<6;i++){float xx=i<3?30:735,yy=115+(i%3)*78;l(c,a[i],xx,yy,15,muted,true);racingNumber(c,b[i],xx+104,yy+40,36,ink);text(c,u[i],xx+230,yy+40,12,muted,false,Paint.Align.RIGHT);fadedRule(c,xx,yy+57,xx+230);}
+            freeAction(c,moduleLive?"‹ ENGINE DATA":"LIVE DATA  ›",30,355,210,true);freeAction(c,"FUEL / TRIP  ›",760,355,210,false);
+            fadedRule(c,20,397,980);
             String[] names={"BOOST LAB","OEM / DEEP","BOOST TRACE","GPS / G-METER","DATA LOG"};
-            for(int i=0;i<5;i++)chip(c,names[i],20+i*194,404,182,false);
+            for(int i=0;i<5;i++){freeAction(c,names[i],20+i*194,404,182,false);if(i>0)line(c,14+i*194,408,8+i*194,433,hot(),1.2f);}
         }
         @Override public boolean onTouchEvent(android.view.MotionEvent e){
             if(e.getAction()==android.view.MotionEvent.ACTION_DOWN)return true;
@@ -1271,7 +1279,7 @@ public final class MainActivity extends Activity {
             poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
             l(c,page==3?"MODULES":page==6?"TRACK":page==7?"TECHNICAL":"FK7 / TELEMETRY",47,30,24,ink,true);l(c,"FK7   /   "+(page==1?"TRIP":page==2?"DIAGNOSTICS":page==4?"FUEL":page==5?"LOGS":page==6?"TRACK":page==7?"TECHNICAL":page==8?"BOOST":page==9?"OEM CHANNELS":page==10?"DEEP TELEMETRY":"MODULES"),49,46,12,muted,true);
             text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
-            text(c,"1.8.0   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            text(c,"1.8.1   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
             }
             if(page==0){
                 typeR(c,rpmOk,speedOk,rev,vel);
@@ -1417,7 +1425,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.8.0 Type R");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7 + module 12 metadata");write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.8.1 Type R Refined");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7 + module 12 metadata");write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);startSpeedGps();});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
