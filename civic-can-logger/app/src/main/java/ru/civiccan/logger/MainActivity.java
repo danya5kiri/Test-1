@@ -42,7 +42,10 @@ public final class MainActivity extends Activity {
     private float smoothRpm=-1;
     private long drawTime=0, nextBatterySample=0;
     private int androidMv=-1;
-    private Button menu, theme, fuel;
+    private Button menu, theme, fuel, instruments, trip, diagnostics;
+    private int page=0;
+    private FrameLayout stage;
+    private IntroView intro;
     private final Object fuelLock=new Object();
     private double fuelCheckpoint=0;
     private long nextFuelCheckpoint=0;
@@ -108,26 +111,30 @@ public final class MainActivity extends Activity {
         state=txt("Готов к записи",12,0xffa8bacd);
         LinearLayout nav=new LinearLayout(this);
         start=btn("Начать запись",this::begin);stop=btn("СТОП / СОХРАНИТЬ",()->{if(recording)end("manual");else if(!busy)chooseBundle();});marker=btn("Отметка",this::mark);save=btn("Сохранить TXT",this::export);
-        menu=btn("Журналы / статистика",this::showMenu);
+        menu=btn("МЕНЮ",this::showMenu);
+        instruments=btn("ПРИБОРЫ",()->selectPage(0));trip=btn("ПОЕЗДКА",()->selectPage(1));diagnostics=btn("CAN",()->selectPage(2));
         fuel=btn("Заправка",this::showFuel);
         theme=btn(night?"НОЧЬ":"ДЕНЬ",()->{night=!night;getPreferences(MODE_PRIVATE).edit().putBoolean("night",night).apply();applyPalette();});
-        for(Button v:new Button[]{stop,menu,fuel,theme}){
-            v.setTextColor(0xffe6f4ff);v.setTextSize(13);v.setMinHeight(0);v.setMinimumHeight(0);
+        for(Button v:new Button[]{instruments,trip,diagnostics,fuel,stop,theme,menu}){
+            v.setTextColor(0xffe6f4ff);v.setTextSize(12);v.setMinHeight(0);v.setMinimumHeight(0);
             android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0xff223347,0xff101a29});bg.setCornerRadius(dp(7));bg.setStroke(dp(1),0xff38516c);v.setBackground(bg);
-            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(38),v==stop?3:(v==menu?2:(v==fuel?2:1)));lp.setMargins(dp(3),0,dp(3),0);nav.addView(v,lp);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(44),v==stop?2.5f:(v==fuel?1.5f:1.2f));lp.setMargins(dp(3),0,dp(3),0);nav.addView(v,lp);
         }
-        root.addView(nav);setContentView(root);applyPalette();
+        root.addView(nav);stage=new FrameLayout(this);stage.addView(root,new FrameLayout.LayoutParams(-1,-1));setContentView(stage);applyPalette();
+        if(b==null){intro=new IntroView();stage.addView(intro,new FrameLayout.LayoutParams(-1,-1));}
         disk.scheduleWithFixedDelay(this::drain,0,500,TimeUnit.MILLISECONDS);refresh();
         if(b==null)begin();
     }
+    private void selectPage(int n){page=n;applyPalette();}
     private void applyPalette(){
         root.setBackgroundColor(night?0xff000000:0xffffffff);
-        theme.setText(night?"НОЧЬ • сменить":"ДЕНЬ • сменить");
-        for(Button v:new Button[]{stop,menu,fuel,theme}){
-            v.setTextColor(v==stop?0xffffffff:(night?0xffd9e8f7:0xff162534));
+        theme.setText(night?"НОЧЬ":"ДЕНЬ");
+        for(Button v:new Button[]{instruments,trip,diagnostics,fuel,stop,theme,menu}){
+            boolean active=(v==instruments&&page==0)||(v==trip&&page==1)||(v==diagnostics&&page==2);
+            v.setTextColor(v==stop||active?0xffffffff:(night?0xffe6e9ee:0xff19202a));
             android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
-            bg.setColor(v==stop?0xffa51e30:(night?0xff101010:0xffedf3f8));
-            bg.setCornerRadius(dp(7));bg.setStroke(dp(1),night?0xff39444f:0xffa4b7ca);v.setBackground(bg);
+            bg.setColor(v==stop?0xffbc1930:(active?0xff8c1729:(night?0xff14161a:0xffeef0f3)));
+            bg.setCornerRadius(dp(3));bg.setStroke(dp(1),active?0xffe53249:(night?0xff34383e:0xffcbd0d6));v.setBackground(bg);
         }
         dashboard.invalidate();
     }
@@ -388,66 +395,95 @@ public final class MainActivity extends Activity {
         Integer x=tripValues.get(103),u=tripValues.get(108);
         return recording&&x!=null&&u!=null&&u==0&&x>=0&&x<65535?String.valueOf(x):"—";
     }
-    // Render only. All data comes from the existing event subscription.
+    // Intro is a local visual overlay; the recorder starts immediately underneath it.
+    private final class IntroView extends View {
+        final Paint p=new Paint(3);final long startAt=SystemClock.elapsedRealtime();
+        final Typeface face=Typeface.create("sans-serif-condensed",Typeface.BOLD_ITALIC);
+        final float[] px=new float[180],py=new float[180],vx=new float[180],vy=new float[180];
+        IntroView(){super(MainActivity.this);setClickable(true);setContentDescription("Honda Performance");Random rnd=new Random(14);for(int i=0;i<px.length;i++){px[i]=rnd.nextFloat()*620-310;py[i]=rnd.nextFloat()*112-56;vx[i]=rnd.nextFloat()*350+80;vy[i]=(rnd.nextFloat()-.5f)*250;}}
+        @Override protected void onDraw(Canvas c){
+            c.drawColor(0xff000000);float k=Math.min(getWidth()/1000f,getHeight()/480f);if(k<=0)return;c.save();c.translate(getWidth()/2f,getHeight()/2f);c.scale(k,k);
+            float t=(SystemClock.elapsedRealtime()-startAt)/1000f;
+            float enter=Math.min(1,t/.35f),d=Math.max(0,Math.min(1,(t-.85f)/.85f));
+            p.setTypeface(face);p.setTextAlign(Paint.Align.CENTER);p.setTextSize(74);p.setColor(0xfff6f7fa);p.setAlpha((int)(255*enter*(1-d)));
+            c.drawText("HONDA",0,-9,p);p.setTextSize(48);p.setColor(0xfffa2944);p.setAlpha((int)(255*enter*(1-d)));c.drawText("PERFORMANCE",0,46,p);
+            p.setColor(0xffed2440);p.setAlpha((int)(255*enter*(1-d)));c.drawRect(-300,74,300,77,p);
+            p.setTextSize(14);p.setColor(0xffbfc3cc);p.setAlpha((int)(255*enter*(1-d)));c.drawText("FK7  /  TRACK TELEMETRY",0,105,p);
+            if(d>0){for(int i=0;i<px.length;i++){float x=px[i]+(px[i]<0?-1:1)*vx[i]*d,y=py[i]+vy[i]*d;p.setColor(i%4==0?0xffffa2aa:0xfff5243e);p.setAlpha((int)(220*Math.sin(Math.PI*d)));c.drawRect(x,y,x+2+8*d,y+1.5f,p);}}
+            c.restore();if(t<1.8f)postInvalidateOnAnimation();else post(()->{if(getParent()==stage){stage.removeView(this);intro=null;}});
+        }
+    }
+    // Render only. All data comes from existing subscriptions or local fuel ledger.
     private final class Dashboard extends View {
         private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Typeface normal=Typeface.create("sans-serif",Typeface.NORMAL);
         private final Typeface heavy=Typeface.create("sans-serif-condensed",Typeface.BOLD_ITALIC);
-        private int ink,muted,blue,red,edge,base,panel;
-        Dashboard(){super(MainActivity.this);setContentDescription("Honda Performance experimental instruments");}
+        private int ink,muted,red,edge,base,panel,accent;
+        Dashboard(){super(MainActivity.this);setContentDescription("Honda Performance track telemetry");}
         private void fill(int color){p.setShader(null);p.setStyle(Paint.Style.FILL);p.setColor(color);}
-        private void label(Canvas c,String s,float x,float y,float size,int color,boolean bold,Paint.Align align){
-            fill(color);p.setTypeface(bold?heavy:normal);p.setTextSize(size);p.setTextAlign(align);c.drawText(s,x,y,p);
-        }
-        private void mid(Canvas c,String s,float x,float y,float size,int color,boolean bold){label(c,s,x,y,size,color,bold,Paint.Align.CENTER);}
-        private void line(Canvas c,float x,float y,float xx,float yy,int color,float w){fill(color);p.setStrokeWidth(w);p.setStrokeCap(Paint.Cap.ROUND);c.drawLine(x,y,xx,yy,p);}
-        private void arc(Canvas c,float x,float y,float r,float start,float sweep,int color,float w){
-            if(sweep<=0)return;fill(color);p.setStyle(Paint.Style.STROKE);p.setStrokeCap(Paint.Cap.BUTT);p.setStrokeWidth(w);c.drawArc(x-r,y-r,x+r,y+r,start,sweep,false,p);p.setStyle(Paint.Style.FILL);
-        }
-        private void polygon(Canvas c,int color,float... xy){fill(color);Path path=new Path();path.moveTo(xy[0],xy[1]);for(int i=2;i<xy.length;i+=2)path.lineTo(xy[i],xy[i+1]);path.close();c.drawPath(path,p);}
+        private void text(Canvas c,String s,float x,float y,float size,int color,boolean bold,Paint.Align align){fill(color);p.setTypeface(bold?heavy:normal);p.setTextSize(size);p.setTextAlign(align);c.drawText(s,x,y,p);}
+        private void l(Canvas c,String s,float x,float y,float size,int color,boolean b){text(c,s,x,y,size,color,b,Paint.Align.LEFT);}
+        private void mid(Canvas c,String s,float x,float y,float size,int color,boolean b){text(c,s,x,y,size,color,b,Paint.Align.CENTER);}
+        private void line(Canvas c,float x,float y,float xx,float yy,int color,float w){fill(color);p.setStrokeWidth(w);c.drawLine(x,y,xx,yy,p);}
+        private void poly(Canvas c,int color,float... xy){fill(color);Path path=new Path();path.moveTo(xy[0],xy[1]);for(int i=2;i<xy.length;i+=2)path.lineTo(xy[i],xy[i+1]);path.close();c.drawPath(path,p);}
         private void card(Canvas c,float x,float y,float w,float h){
-            RectF q=new RectF(x,y,x+w,y+h);fill(panel);p.setShader(new LinearGradient(x,y,x+w,y+h,night?0xff15202d:0xffffffff,night?0xff06090e:0xffe6edf5,Shader.TileMode.CLAMP));c.drawRoundRect(q,10,10,p);p.setShader(null);p.setColor(edge);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1);c.drawRoundRect(q,10,10,p);p.setStyle(Paint.Style.FILL);
+            poly(c,panel,x,y,x+w-12,y,x+w,y+12,x+w,y+h,x+12,y+h,x,y+h-12);
+            line(c,x,y,x+w-12,y,edge,1);line(c,x,y,x,y+h-12,edge,1);line(c,x+12,y+h,x+w,y+h,edge,1);line(c,x+w,y+12,x+w,y+h,edge,1);
         }
-        private void tile(Canvas c,float x,float w,String name,String value,String unit){
-            card(c,x,374,w,92);label(c,name,x+12,395,14,muted,true,Paint.Align.LEFT);
-            mid(c,value,x+w/2,432,value.length()>6?24:34,ink,true);mid(c,unit,x+w/2,448,12,muted,false);
-            line(c,x+12,458,x+w-12,458,edge,2);if(!value.equals("—"))line(c,x+12,458,x+w-12,458,blue,2);
+        private void metric(Canvas c,float x,float y,float w,float h,String title,String value,String unit,String foot){
+            card(c,x,y,w,h);l(c,title,x+14,y+23,15,muted,true);l(c,value,x+14,y+(h<90?64:68),value.length()>8?29:42,ink,true);if(!unit.isEmpty())l(c,unit,x+15,y+88,13,muted,false);
+            if(!foot.isEmpty())l(c,foot,x+15,y+h-9,11,muted,false);
+            poly(c,value.equals("—")?edge:red,x+w-26,y+7,x+w-7,y+7,x+w-7,y+11,x+w-26,y+11);
+        }
+        private void bar(Canvas c,int rpm,boolean ok){
+            float x=26,y=66,w=948;float n=32,g=4,seg=(w-g*(n-1))/n;
+            for(int i=0;i<32;i++){float xx=x+i*(seg+g),h=26+i*.75f;boolean on=ok&&smoothRpm>=250*(i+1);
+                int color=on?(i>=28?0xffff3447:red):(i>=28?(night?0xff48212a:0xffe9bec4):edge);
+                poly(c,color,xx+5,y+51-h,xx+seg,y+51-h,xx+seg-5,y+51,xx,y+51);}
+            for(int i=0;i<=8;i++)mid(c,String.valueOf(i),x+6+(w-12)*i/8f,y+65,12,muted,true);
+            text(c,"RPM ×1000",972,y-5,12,muted,true,Paint.Align.RIGHT);
         }
         @Override protected void onDraw(Canvas c){
-            super.onDraw(c);base=night?0xff000000:0xffffffff;ink=night?0xfff4f8ff:0xff101722;muted=night?0xffb5c9dc:0xff445467;
-            blue=night?0xff28c5ff:0xff0065df;red=night?0xffff3851:0xffdb1232;edge=night?0xff34495f:0xffb7c8db;panel=night?0xff0a121b:0xfff1f5fb;
-            c.drawColor(base);float k=Math.min(getWidth()/1000f,getHeight()/480f);if(k<=0)return;c.save();c.translate((getWidth()-1000*k)/2,(getHeight()-480*k)/2);c.scale(k,k);
-            long now=SystemClock.elapsedRealtime();boolean rpmOk=recording&&rpmEstimate>=0&&now-lastRpmTime<2000;boolean speedOk=recording&&speedEstimate>=0&&now-lastSpeedTime<2000;
-            int rev=rpmEstimate,vel=speedEstimate;if(rpmOk){float step=Math.min(1f,Math.max(0.08f,(now-drawTime)/150f));smoothRpm=smoothRpm<0?rev:smoothRpm+(rev-smoothRpm)*step;}else smoothRpm=-1;drawTime=now;
-            polygon(c,night?0xff08121f:0xffe7effb,0,0,1000,0,1000,33,390,33,350,55,0,55);
-            polygon(c,red,19,12,26,12,13,39,6,39);polygon(c,red,31,12,38,12,25,39,18,39);
-            label(c,"HONDA CIVIC FK7",48,30,27,ink,true,Paint.Align.LEFT);label(c,"PERFORMANCE  1.3  /  READ ONLY",48,46,11,muted,false,Paint.Align.LEFT);
-            line(c,0,55,350,55,blue,1.8f);line(c,350,55,390,33,blue,1.8f);line(c,390,33,1000,33,blue,1.8f);
-            label(c,recording?"● REC":"● STANDBY",977,24,16,recording?(night?0xff4cdea4:0xff087649):muted,true,Paint.Align.RIGHT);
-            // Large central dial, shaded surface and segmented tachometer arc.
-            float cx=500,cy=251,rad=168;
-            fill(panel);p.setShader(new RadialGradient(cx,cy,rad+10,night?new int[]{0xff111b29,0xff020306}:new int[]{0xffffffff,0xffe5edf7},null,Shader.TileMode.CLAMP));c.drawCircle(cx,cy,rad+3,p);p.setShader(null);
-            arc(c,cx,cy,rad+10,145,250,edge,1.5f);arc(c,cx,cy,rad,145,250,night?0xff203044:0xffd0dce9,22);
-            arc(c,cx,cy,rad,145+250*7/8f,250/8f,red,22);
-            if(rpmOk&&smoothRpm>0){float sweep=250*Math.min(1,smoothRpm/8000f);arc(c,cx,cy,rad,145,sweep,night?0xff154b78:0xffa4d5ff,29);arc(c,cx,cy,rad,145,sweep,blue,22);arc(c,cx,cy,rad+8,145,sweep,night?0xffb4edff:0xff004ab0,2);}
-            for(int i=0;i<=64;i++){double ang=Math.toRadians(145+250*i/64f);float r1=i%8==0?rad-15:rad-8;line(c,cx+(float)Math.cos(ang)*r1,cy+(float)Math.sin(ang)*r1,cx+(float)Math.cos(ang)*(rad+6),cy+(float)Math.sin(ang)*(rad+6),i>=56?red:(i%8==0?ink:muted),i%8==0?2.4f:0.9f);
-            if(i%8==0)mid(c,String.valueOf(i/8),cx+(float)Math.cos(ang)*(rad-32),cy+(float)Math.sin(ang)*(rad-32)+7,22,i>=56?red:ink,true);}
-            mid(c,"×1000 RPM",cx,157,15,muted,true);mid(c,speedOk?String.valueOf(vel):"—",cx,252,116,ink,true);
-            mid(c,"km/h",cx,277,19,muted,true);mid(c,rpmOk?rev+" RPM":"— RPM",cx,307,28,blue,true);
-            polygon(c,panel,419,324,588,324,573,348,404,348);line(c,419,324,588,324,blue,1);line(c,404,348,573,348,blue,1);
-            mid(c,"MAX  "+(maxSpeed>=0?maxSpeed:"—"),cx,342,17,ink,true);
-            // Boost and gear: not yet decoded; never display fictional readings or a filled scale.
-            mid(c,"BOOST",133,83,20,muted,true);arc(c,133,164,74,145,250,edge,15);arc(c,133,164,84,145,250,edge,1);
-            for(int i=0;i<=6;i++){double ang=Math.toRadians(145+250*i/6.0);line(c,133+(float)Math.cos(ang)*65,164+(float)Math.sin(ang)*65,133+(float)Math.cos(ang)*80,164+(float)Math.sin(ang)*80,muted,1);}
-            mid(c,"—",133,176,49,ink,true);mid(c,"bar",133,198,16,muted,true);mid(c,recording?"ПОИСК СИГНАЛА":"НЕ ПОДТВЕРЖДЁН",133,230,12,muted,false);line(c,25,246,247,246,edge,1);
-            mid(c,"GEAR",133,270,16,muted,true);mid(c,"—",133,333,57,ink,true);line(c,62,343,81,286,blue,2);line(c,186,343,205,286,blue,2);
-            // Use decoded trip values instead of filling the dashboard with diagnostic counters.
-            card(c,747,65,237,88);label(c,"СРЕДНИЙ РАСХОД",761,86,14,muted,true,Paint.Align.LEFT);mid(c,consumption(101,106),865,126,37,ink,true);mid(c,"л/100 км",865,143,12,muted,false);
-            card(c,747,163,237,88);label(c,"TRIP A",761,184,15,muted,true,Paint.Align.LEFT);mid(c,tripDistance(),865,224,37,ink,true);mid(c,"км",865,241,12,muted,false);
-            card(c,747,261,237,88);label(c,"ЗАПАС ХОДА*",761,282,14,muted,true,Paint.Align.LEFT);mid(c,remaining(),865,322,37,ink,true);mid(c,"км • сверить",865,339,12,muted,false);
-            line(c,10,361,990,361,edge,1);
-            tile(c,10,155,"BOOST","—","bar");tile(c,175,155,"RPM",rpmOk?String.valueOf(rev):"—","об/мин");tile(c,340,155,"COOLANT","—","°C");tile(c,505,155,"OIL PRESS.","—","bar");tile(c,670,155,"BATTERY","—","V");tile(c,835,155,"CVT TEMP","—","°C");
-            c.restore();if(recording&&isShown())postInvalidateDelayed(40);
+            super.onDraw(c);base=night?0xff000000:0xffffffff;ink=night?0xfff6f7f9:0xff15191f;muted=night?0xffa6aeb8:0xff515963;red=night?0xffff344c:0xffc91632;edge=night?0xff30353c:0xffd6dbe2;panel=night?0xff101216:0xfff2f4f6;accent=night?0xff55d6a5:0xff087649;
+            c.drawColor(base);float k=Math.min(getWidth()/1000f,getHeight()/445f);if(k<=0)return;c.save();c.translate((getWidth()-1000*k)/2,(getHeight()-445*k)/2);c.scale(k,k);
+            long now=SystemClock.elapsedRealtime();boolean rpmOk=recording&&rpmEstimate>=0&&now-lastRpmTime<2000,speedOk=recording&&speedEstimate>=0&&now-lastSpeedTime<2000;
+            int rev=rpmEstimate,vel=speedEstimate;if(rpmOk){float step=Math.min(1f,Math.max(.08f,(now-drawTime)/150f));smoothRpm=smoothRpm<0?rev:smoothRpm+(rev-smoothRpm)*step;}else smoothRpm=-1;drawTime=now;
+            poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
+            l(c,"HONDA PERFORMANCE",47,30,27,ink,true);l(c,"FK7   /   "+(page==0?"DRIVE":page==1?"TRIP":"DIAGNOSTICS"),49,46,12,muted,true);
+            text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
+            text(c,"1.4   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            if(page==0){
+                bar(c,rev,rpmOk);
+                card(c,14,147,252,174);l(c,"BOOST",29,171,18,muted,true);mid(c,"—",140,236,63,ink,true);mid(c,recording?"ПОИСК СИГНАЛА":"НЕ ПОДТВЕРЖДЁН",140,270,13,muted,true);
+                for(int i=0;i<8;i++){float x=36+i*26;poly(c,edge,x+3,284,x+23,284,x+20,299,x,299);}
+                mid(c,"bar / плашки",140,315,11,muted,false);
+                l(c,"SPEED",300,164,16,muted,true);
+                mid(c,speedOk?String.valueOf(vel):"—",500,267,119,ink,true);mid(c,"km/h",500,290,20,muted,true);mid(c,rpmOk?rev+" RPM":"— RPM",500,320,26,red,true);
+                metric(c,734,147,252,82,"СРЕДНИЙ РАСХОД",consumption(101,106),"","");
+                l(c,"л/100 км",903,215,12,muted,false);
+                metric(c,734,239,252,82,"ЗАПАС ХОДА*",remaining(),"","");
+                l(c,"км • сверить",884,307,12,muted,false);
+                metric(c,14,334,312,104,"TRIP A",tripDistance(),"км","");
+                metric(c,344,334,312,104,"ПОЕЗДКА • РАСЧЁТ",observedSeconds>0?fmt(distanceKm,2):"—","км","");
+                metric(c,674,334,312,104,"MAX SPEED",maxSpeed>=0?String.valueOf(maxSpeed):"—","км/ч","");
+            }else if(page==1){
+                metric(c,14,70,312,114,"TRIP A",tripDistance(),"км","штатный счётчик");
+                metric(c,344,70,312,114,"СРЕДНИЙ РАСХОД",consumption(101,106),"л/100 км","данные TEYES");
+                metric(c,674,70,312,114,"ЗАПАС ХОДА*",remaining(),"км","проверить по приборке");
+                metric(c,14,197,312,114,"ДИСТАНЦИЯ",observedSeconds>0?fmt(distanceKm,2):"—","км","только по журналу");
+                metric(c,344,197,312,114,"СРЕДНЯЯ СКОРОСТЬ",observedSeconds>0?fmt(distanceKm*3600/observedSeconds,1):"—","км/ч","по доступным данным");
+                metric(c,674,197,312,114,"МАКС. ОБОРОТЫ",shownMaxRpm>=0?String.valueOf(shownMaxRpm):"—","об/мин","");
+                card(c,14,326,972,112);l(c,"FUEL CONTROL",29,351,19,ink,true);l(c,"Откройте «Заправка»: литры, одометр, полный бак и история.",29,381,18,muted,false);l(c,"Расход между полными баками — фактический; промежуточный — оценка.",29,410,14,muted,false);
+            }else{
+                metric(c,14,70,312,114,"BOOST","—","bar","не подтверждён");
+                metric(c,344,70,312,114,"ОХЛАЖДАЮЩАЯ ЖИДКОСТЬ","—","°C","поиск температуры");
+                metric(c,674,70,312,114,"МАСЛО ДВИГАТЕЛЯ","—","°C","поиск температуры");
+                metric(c,14,197,312,114,"CVT","—","°C","поиск температуры");
+                metric(c,344,197,312,114,"НАПРЯЖЕНИЕ","—","В","не подтверждено");
+                metric(c,674,197,312,114,"ПАКЕТЫ CAN",String.valueOf(frames.get()),"шт.","потерь очереди: "+drops.get());
+                card(c,14,326,972,112);l(c,"BOOST + TEMPERATURE FINDER",29,351,19,ink,true);l(c,recording?"Пассивный поиск активен.":"Запись остановлена.",29,381,18,muted,false);l(c,"CAN / BOOST / TEMP / FUEL — единый ZIP. Новые каналы требуют проверки.",29,410,14,muted,false);
+            }
+            c.restore();if(recording&&isShown())postInvalidateDelayed(page==0?40:250);
         }
     }
     private JSONObject row(String type){JSONObject j=new JSONObject();try{j.put("type",type);j.put("unix_ms",System.currentTimeMillis());j.put("elapsed_ms",SystemClock.elapsedRealtime()-started);}catch(JSONException ignored){}return j;}
@@ -464,7 +500,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.3 Temperature");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.4 Track");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -814,7 +850,7 @@ public final class MainActivity extends Activity {
     private final Runnable tick=this::refresh;
     private void refresh(){
         state.setText(status+"  |  Событий: "+events.get()+"  |  Кодов: "+live.size()+"  |  Потерь: "+drops.get());
-        start.setEnabled(!busy);stop.setEnabled(recording||!busy);stop.setText(recording?"СТОП / СОХРАНИТЬ":(busy?"СОХРАНЕНИЕ…":"СОХРАНЁННЫЕ ЛОГИ"));marker.setEnabled(recording);save.setEnabled(!busy);
+        start.setEnabled(!busy);stop.setEnabled(recording||!busy);stop.setText(recording?"■ СТОП / ZIP":(busy?"СОХРАНЕНИЕ…":"АРХИВЫ"));marker.setEnabled(recording);save.setEnabled(!busy);
         sampleAndroidBattery();if(recording&&SystemClock.elapsedRealtime()>=nextFuelCheckpoint){nextFuelCheckpoint=SystemClock.elapsedRealtime()+15000;checkpointFuel(false);}dashboard.invalidate();
         start.setAlpha(start.isEnabled()?1f:0.45f);stop.setAlpha(stop.isEnabled()?1f:0.45f);marker.setAlpha(marker.isEnabled()?1f:0.45f);save.setAlpha(save.isEnabled()?1f:0.45f);
         if(recording&&SystemClock.elapsedRealtime()-started>DURATION)end("time_limit");ui.postDelayed(tick,500);
