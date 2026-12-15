@@ -42,7 +42,9 @@ public final class MainActivity extends Activity {
     private float smoothRpm=-1;
     private long drawTime=0, nextBatterySample=0;
     private int androidMv=-1;
-    private Button menu, theme, fuel, instruments, trip, diagnostics;
+    private Button menu, theme, fuel, instruments, trip, diagnostics, update;
+    private static final int PICK_UPDATE=84;
+    private boolean updatePending=false, updateChecking=false;
     private int page=0;
     private FrameLayout stage;
     private IntroView intro;
@@ -132,12 +134,13 @@ public final class MainActivity extends Activity {
         LinearLayout nav=new LinearLayout(this);
         start=btn("Начать запись",this::begin);stop=btn("STOP",()->{if(recording)end("manual");else if(!busy)chooseBundle();});marker=btn("Отметка",this::mark);save=btn("Сохранить TXT",this::export);
         menu=btn("MODULES",()->{if(page==3)showMenu();else selectPage(3);});
+        update=btn("UPDATE",this::requestUpdate);
         instruments=btn("TOOLS",()->selectPage(0));trip=btn("ПОЕЗДКА",()->selectPage(1));diagnostics=btn("CAN",()->selectPage(2));
         fuel=btn("Заправка",this::showFuel);
         theme=btn("",()->{night=!night;getPreferences(MODE_PRIVATE).edit().putBoolean("night",night).apply();applyPalette();});
         nav.setGravity(android.view.Gravity.CENTER_VERTICAL);
         nav.setPadding(dp(8),0,dp(8),0);
-        for(Button v:new Button[]{instruments,menu,stop,theme}){
+        for(Button v:new Button[]{instruments,menu,stop,update,theme}){
             v.setTextSize(17);v.setTypeface(Typeface.create("sans-serif-condensed",Typeface.BOLD_ITALIC));
             v.setLetterSpacing(0.13f);v.setSingleLine(true);v.setMinHeight(0);v.setMinimumHeight(0);v.setMinWidth(0);v.setMinimumWidth(0);
             v.setPadding(0,0,0,0);v.setGravity(android.view.Gravity.CENTER);
@@ -148,14 +151,14 @@ public final class MainActivity extends Activity {
         root.addView(nav);stage=new FrameLayout(this);stage.addView(root,new FrameLayout.LayoutParams(-1,-1));setContentView(stage);applyPalette();
         if(b==null){intro=new IntroView();stage.addView(intro,new FrameLayout.LayoutParams(-1,-1));}
         disk.scheduleWithFixedDelay(this::drain,0,500,TimeUnit.MILLISECONDS);refresh();
-        if(b==null)begin();
+        if(b==null){int held=getPreferences(MODE_PRIVATE).getInt("update_hold_version",-1);if(held!=ownVersion()){getPreferences(MODE_PRIVATE).edit().remove("update_hold_version").apply();begin();}else status="Запись остановлена для обновления";}
     }
     private void selectPage(int n){page=n;applyPalette();}
     private void applyPalette(){
         root.setBackgroundColor(night?0xff000000:0xffffffff);
         theme.setText("");
         theme.setContentDescription(night?"Включить дневную тему":"Включить ночную тему");
-        for(Button v:new Button[]{instruments,menu,stop,theme}){
+        for(Button v:new Button[]{instruments,menu,stop,update,theme}){
             boolean active=(v==instruments&&page==0)||(v==menu&&page!=0);
             int color=(active||v==stop)?(night?0xffff344c:0xffc91632):(night?0xffe6e9ee:0xff19202a);
             v.setTextColor(color);
@@ -575,7 +578,7 @@ public final class MainActivity extends Activity {
             poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
             l(c,"HONDA PERFORMANCE",47,30,27,ink,true);l(c,"FK7   /   "+(page==0?"DRIVE":page==1?"TRIP":page==2?"DIAGNOSTICS":"MODULES"),49,46,12,muted,true);
             text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
-            text(c,"1.5.3   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            text(c,"1.5.4   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
             }
             if(page==0){
                 c.save();c.translate(0,-53);c.scale(1f,1.12f,500,65);
@@ -635,8 +638,94 @@ public final class MainActivity extends Activity {
     private void enqueue(JSONObject j){if(!pending.offer(j.toString()))drops.incrementAndGet();}
     private void note(String type,String value){JSONObject j=row(type);try{j.put("detail",value);}catch(JSONException ignored){}enqueue(j);}
     private String version(String p){try{return getPackageManager().getPackageInfo(p,0).versionName;}catch(Exception e){return "unavailable";}}
+    private int ownVersion(){
+        try{return getPackageManager().getPackageInfo(getPackageName(),0).versionCode;}catch(Exception e){return -1;}
+    }
+    private void requestUpdate(){
+        if(updatePending||updateChecking)return;
+        if(recording&&(lastSpeedTime==0||SystemClock.elapsedRealtime()-lastSpeedTime>2000||speedEstimate!=0)){
+            Toast.makeText(this,"Остановитесь и дождитесь скорости 0 перед обновлением",Toast.LENGTH_LONG).show();return;
+        }
+        if(busy&&!recording){Toast.makeText(this,"Дождитесь сохранения журнала",Toast.LENGTH_SHORT).show();return;}
+        dialog().setTitle("UPDATE • Honda Performance").setMessage("На стоянке: остановить CAN и GPS, сохранить журнал, выбрать новый APK из загрузок. История и настройки сохраняются. Установка только после подтверждения Android.").setNegativeButton("Отмена",null).setPositiveButton("Продолжить",(d,w)->{
+            if(updatePending||updateChecking)return;
+            if(recording&&(lastSpeedTime==0||SystemClock.elapsedRealtime()-lastSpeedTime>2000||speedEstimate!=0)){Toast.makeText(this,"Скорость не равна 0 или неизвестна",Toast.LENGTH_LONG).show();return;}
+            if(busy&&!recording)return;
+            if(!getPreferences(MODE_PRIVATE).edit().putInt("update_hold_version",ownVersion()).commit()){Toast.makeText(this,"Не удалось сохранить состояние обновления",Toast.LENGTH_LONG).show();return;}
+            if(recording){updatePending=true;end("update");}
+            else openUpdatePicker();
+        }).show();
+    }
+    private void openUpdatePicker(){
+        if(recording||busy||updateChecking||isFinishing()||isDestroyed())return;
+        if(Build.VERSION.SDK_INT>=26&&!getPackageManager().canRequestPackageInstalls()){
+            dialog().setTitle("Разрешение Android").setMessage("Разрешите установку приложений из этого источника, затем вернитесь и снова нажмите UPDATE. CAN останется остановлен.").setNegativeButton("Отмена",null).setPositiveButton("Настройки",(d,w)->{
+                try{startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,android.net.Uri.parse("package:"+getPackageName())));}catch(Exception e){Toast.makeText(this,"Откройте скачанный APK в файловом менеджере",Toast.LENGTH_LONG).show();}
+            }).show();return;
+        }
+        Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT);pick.addCategory(Intent.CATEGORY_OPENABLE);pick.setType("application/vnd.android.package-archive");
+        pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if(Build.VERSION.SDK_INT>=26)pick.putExtra("android.provider.extra.INITIAL_URI",android.net.Uri.parse("content://com.android.providers.downloads.documents/root/downloads"));
+        try{startActivityForResult(pick,PICK_UPDATE);}catch(Exception e){
+            Intent fallback=new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try{startActivityForResult(fallback,PICK_UPDATE);}catch(Exception ex){dialog().setTitle("Файловый менеджер").setMessage("Системный выбор файла недоступен. CAN остановлен. Откройте скачанный APK Honda Performance в обычном файловом менеджере. Android проверит подпись.").setPositiveButton("OK",null).show();}
+        }
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request!=PICK_UPDATE||result!=RESULT_OK||data==null||data.getData()==null||recording||busy||updateChecking)return;
+        final android.net.Uri uri=data.getData();
+        if(!"content".equals(uri.getScheme())){Toast.makeText(this,"Выберите файл через системный диалог",Toast.LENGTH_LONG).show();return;}
+        updateChecking=true;busy=true;status="Проверка обновления…";
+        disk.execute(()->{
+            File dir=new File(getFilesDir(),"update"),tmp=new File(dir,"incoming.tmp"),apk=new File(dir,"Honda-Performance-update.apk");String version=null,error=null;
+            try{
+                if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Нет папки обновления");
+                if(apk.exists()&&!apk.delete())throw new IOException("Не удалось удалить старый файл");
+                long bytes=0;
+                try(InputStream in=getContentResolver().openInputStream(uri);FileOutputStream out=new FileOutputStream(tmp)){
+                    if(in==null)throw new IOException("Файл недоступен");byte[] b=new byte[32768];int n;while((n=in.read(b))!=-1){bytes+=n;if(bytes>64L*1024*1024)throw new IOException("Файл больше 64 МБ");out.write(b,0,n);}out.getFD().sync();
+                }
+                if(bytes<1024||!tmp.renameTo(apk))throw new IOException("Некорректный APK");
+                android.content.pm.PackageManager pm=getPackageManager();
+                int flags=Build.VERSION.SDK_INT>=28?android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES:android.content.pm.PackageManager.GET_SIGNATURES;
+                android.content.pm.PackageInfo candidate=pm.getPackageArchiveInfo(apk.getAbsolutePath(),flags),installed=pm.getPackageInfo(getPackageName(),flags);
+                if(candidate==null||!getPackageName().equals(candidate.packageName))throw new IOException("Это не APK установленного Honda Performance");
+                long cv=Build.VERSION.SDK_INT>=28?candidate.getLongVersionCode():candidate.versionCode,iv=Build.VERSION.SDK_INT>=28?installed.getLongVersionCode():installed.versionCode;
+                if(cv<=iv)throw new IOException("Нужна более новая версия");
+                android.content.pm.Signature[] ca=Build.VERSION.SDK_INT>=28?(candidate.signingInfo==null?null:candidate.signingInfo.getApkContentsSigners()):candidate.signatures;
+                android.content.pm.Signature[] ia=Build.VERSION.SDK_INT>=28?(installed.signingInfo==null?null:installed.signingInfo.getApkContentsSigners()):installed.signatures;
+                if(ca==null||ia==null||ca.length!=1||ia.length!=1||!ca[0].equals(ia[0]))throw new IOException("Подпись не совпадает. Установка запрещена");
+                version=candidate.versionName+" ("+cv+")";
+            }catch(Exception e){error=e.getMessage();apk.delete();}finally{tmp.delete();}
+            final String v=version,problem=error;
+            ui.post(()->{busy=false;updateChecking=false;status="Запись остановлена для обновления";if(isFinishing()||isDestroyed())return;
+                if(v==null){dialog().setTitle("Файл отклонён").setMessage(problem==null?"Проверка APK не пройдена":problem).setPositiveButton("OK",null).show();return;}
+                dialog().setTitle("Обновление проверено").setMessage("Версия "+v+"\nПакет и подпись совпадают. CAN и GPS остановлены. Android запросит подтверждение установки.").setNegativeButton("Отмена",(d,w)->apk.delete()).setPositiveButton("Установить",(d,w)->{
+                    if(recording||busy||updateChecking)return;
+                    android.net.Uri u=android.net.Uri.parse("content://"+getPackageName()+".update/update.apk");
+                    Intent install=new Intent(Intent.ACTION_VIEW).setDataAndType(u,"application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    install.setClipData(android.content.ClipData.newRawUri("Honda update",u));
+                    try{startActivity(install);}catch(Exception e){Toast.makeText(this,"Установщик недоступен. Откройте исходный APK в файловом менеджере.",Toast.LENGTH_LONG).show();}
+                }).show();
+            });
+        });
+    }
+    public static final class UpdateProvider extends ContentProvider {
+        @Override public boolean onCreate(){return true;}
+        private File file(android.net.Uri u){if(u==null||!"/update.apk".equals(u.getPath())||!((getContext().getPackageName()+".update").equals(u.getAuthority())))throw new SecurityException("Invalid URI");return new File(new File(getContext().getFilesDir(),"update"),"Honda-Performance-update.apk");}
+        @Override public String getType(android.net.Uri u){file(u);return "application/vnd.android.package-archive";}
+        @Override public ParcelFileDescriptor openFile(android.net.Uri u,String mode)throws FileNotFoundException{if(!"r".equals(mode))throw new SecurityException("read only");return ParcelFileDescriptor.open(file(u),ParcelFileDescriptor.MODE_READ_ONLY);}
+        @Override public android.database.Cursor query(android.net.Uri u,String[] projection,String selection,String[] args,String sort){
+            File f=file(u);String[] cols=projection==null?new String[]{android.provider.OpenableColumns.DISPLAY_NAME,android.provider.OpenableColumns.SIZE}:projection;
+            android.database.MatrixCursor c=new android.database.MatrixCursor(cols);Object[] row=new Object[cols.length];for(int i=0;i<cols.length;i++){if(android.provider.OpenableColumns.DISPLAY_NAME.equals(cols[i]))row[i]=f.getName();else if(android.provider.OpenableColumns.SIZE.equals(cols[i]))row[i]=f.length();}c.addRow(row);return c;
+        }
+        @Override public android.net.Uri insert(android.net.Uri u,ContentValues v){throw new UnsupportedOperationException();}
+        @Override public int update(android.net.Uri u,ContentValues v,String s,String[] a){throw new UnsupportedOperationException();}
+        @Override public int delete(android.net.Uri u,String s,String[] a){throw new UnsupportedOperationException();}
+    }
     private void begin(){
-        if(busy||recording)return;busy=true;status="Подготовка";int g=generation.incrementAndGet();
+        if(busy||recording||updatePending||updateChecking)return;getPreferences(MODE_PRIVATE).edit().remove("update_hold_version").apply();busy=true;status="Подготовка";int g=generation.incrementAndGet();
         synchronized(fuelLock){fuelCheckpoint=0;nextFuelCheckpoint=0;}
         synchronized(circuitLock){circuitPoints=new JSONArray();circuitLaps=new JSONArray();circuitStart=0;lapBest=-1;}
         events.set(0);drops.set(0);frames.set(0);live.clear();tripValues.clear();synchronized(parseLock){stream.clear();signals.clear();numericFields.clear();tempFields.clear();tempEngineStart=0;boostFields.clear();motion.clear();motionAt=0;boostRiseCount=0;rpmEstimate=-1;lastRpmTime=0;speedEstimate=-1;maxSpeed=-1;lastSpeedTime=0;distanceKm=0;observedSeconds=0;lastSpeedExact=-1;shownMaxRpm=-1;}smoothRpm=-1;nextBatterySample=0;androidMv=-1;storageFailed=false;started=SystemClock.elapsedRealtime();
@@ -646,7 +735,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.5.3 Diagnostic Circuit");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.5.4 Diagnostic Circuit");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -752,7 +841,7 @@ public final class MainActivity extends Activity {
         ServiceConnection old=connection;boolean wasBound=bound;connection=null;bound=false;
         ipc.execute(()->{unsubscribe();ui.post(()->{
             if(wasBound&&old!=null)try{unbindService(old);}catch(Exception ignored){}
-            if(!disk.isShutdown())disk.execute(()->{drain();close();ui.post(()->{busy=false;status="Запись остановлена: "+reason;if((reason.equals("manual")||reason.equals("time_limit"))&&foreground&&!isFinishing()&&!isDestroyed()&&latestBundle!=null)offerBundle(latestBundle);});});
+            if(!disk.isShutdown())disk.execute(()->{drain();close();ui.post(()->{busy=false;status="Запись остановлена: "+reason;if(updatePending){updatePending=false;if(foreground&&!isFinishing()&&!isDestroyed()){if(currentFile!=null&&latestBundle==null){dialog().setTitle("Обновление приостановлено").setMessage("Не удалось создать ZIP. Сохраните журнал перед обновлением.").setPositiveButton("OK",null).show();}else openUpdatePicker();}return;}if((reason.equals("manual")||reason.equals("time_limit"))&&foreground&&!isFinishing()&&!isDestroyed()&&latestBundle!=null)offerBundle(latestBundle);});});
         });});
     }
     private void write(String s)throws IOException{
