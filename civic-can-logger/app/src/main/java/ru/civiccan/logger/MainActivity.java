@@ -43,6 +43,7 @@ public final class MainActivity extends Activity {
     private long drawTime=0, nextBatterySample=0;
     private int androidMv=-1;
     private Button menu, theme;
+    private LinearLayout root;
     private final AtomicLong frames=new AtomicLong();
     private long written;
     private File currentFile, exportFile;
@@ -61,31 +62,43 @@ public final class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON|WindowManager.LayoutParams.FLAG_FULLSCREEN);
         immersive();
         night=getPreferences(MODE_PRIVATE).getBoolean("night",false);
-        LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(0xff080d15);
+        root=new LinearLayout(this);root.setOrientation(1);
         root.setPadding(dp(6),dp(3),dp(6),dp(3));
         dashboard=new Dashboard();root.addView(dashboard,new LinearLayout.LayoutParams(-1,0,1));
         state=txt("Готов к записи",12,0xffa8bacd);
         LinearLayout nav=new LinearLayout(this);
         start=btn("Начать запись",this::begin);stop=btn("Стоп",()->end("manual"));marker=btn("Отметка",this::mark);save=btn("Сохранить TXT",this::export);
         menu=btn("Журналы / статистика",this::showMenu);
-        theme=btn(night?"НОЧЬ":"ДЕНЬ",()->{night=!night;getPreferences(MODE_PRIVATE).edit().putBoolean("night",night).apply();theme.setText(night?"НОЧЬ":"ДЕНЬ");dashboard.invalidate();});
+        theme=btn(night?"НОЧЬ":"ДЕНЬ",()->{night=!night;getPreferences(MODE_PRIVATE).edit().putBoolean("night",night).apply();applyPalette();});
         for(Button v:new Button[]{menu,theme}){
             v.setTextColor(0xffe6f4ff);v.setTextSize(13);v.setMinHeight(0);v.setMinimumHeight(0);
             android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0xff223347,0xff101a29});bg.setCornerRadius(dp(7));bg.setStroke(dp(1),0xff38516c);v.setBackground(bg);
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(38),v==menu?3:1);lp.setMargins(dp(3),0,dp(3),0);nav.addView(v,lp);
         }
-        root.addView(nav);setContentView(root);
+        root.addView(nav);setContentView(root);applyPalette();
         disk.scheduleWithFixedDelay(this::drain,0,500,TimeUnit.MILLISECONDS);refresh();
         if(b==null)begin();
     }
+    private void applyPalette(){
+        root.setBackgroundColor(night?0xff000000:0xffffffff);
+        theme.setText(night?"НОЧЬ • сменить":"ДЕНЬ • сменить");
+        for(Button v:new Button[]{menu,theme}){
+            v.setTextColor(night?0xffd9e8f7:0xff162534);
+            android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
+            bg.setColor(night?0xff101010:0xffedf3f8);
+            bg.setCornerRadius(dp(7));bg.setStroke(dp(1),night?0xff39444f:0xffa4b7ca);v.setBackground(bg);
+        }
+        dashboard.invalidate();
+    }
+    private android.app.AlertDialog.Builder dialog(){return new android.app.AlertDialog.Builder(this,night?android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK:android.app.AlertDialog.THEME_DEVICE_DEFAULT_LIGHT);}
     private void immersive(){getWindow().getDecorView().setSystemUiVisibility(5894);}
     @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)immersive();}
     private void showMenu(){
         String[] items={"Начать запись","Стоп записи","Сохранить TXT","Статистика поездки","Отметка в журнале","Выйти"};
-        new android.app.AlertDialog.Builder(this).setTitle("Журналы • только на стоянке")
+        dialog().setTitle("Журналы • только на стоянке")
           .setMessage(status+"\nСобытий: "+events.get()+" | Пакетов: "+frames.get()+" | Потерь: "+drops.get())
           .setPositiveButton("Закрыть",null)
-          .setNeutralButton("Действия",(d,w)->new android.app.AlertDialog.Builder(this).setTitle("Действия").setItems(items,(q,i)->{
+          .setNeutralButton("Действия",(d,w)->dialog().setTitle("Действия").setItems(items,(q,i)->{
               if(i==0){if(!busy)begin();else Toast.makeText(this,"Запись уже идёт или завершается",Toast.LENGTH_SHORT).show();}
               if(i==1&&recording)end("manual");
               if(i==2){if(!busy)export();else Toast.makeText(this,"Сначала остановите запись",Toast.LENGTH_SHORT).show();}
@@ -99,7 +112,7 @@ public final class MainActivity extends Activity {
         synchronized(parseLock){km=distanceKm;sec=observedSeconds;max=maxSpeed;}
         String avg=sec>0?String.format(Locale.US,"%.1f",km*3600/sec):"—";
         String message="Расстояние (расчёт): "+(sec>0?String.format(Locale.US,"%.2f км",km):"—")+"\nСредняя скорость по доступным данным: "+avg+" км/ч\nМаксимальная скорость: "+(max>=0?max+" км/ч":"—")+"\nИнтервалы с данными скорости: "+String.format(Locale.US,"%.1f с",sec)+"\nМакс. обороты: "+(shownMaxRpm>=0?shownMaxRpm+" об/мин":"—")+"\nAndroid battery: "+(androidMv>0?androidMv+" mV":"нет данных")+" (не подтверждено как напряжение авто)\n\nСобытия: "+events.get()+" | Пакеты: "+frames.get();
-        new android.app.AlertDialog.Builder(this).setTitle("Статистика текущей записи").setMessage(message).setPositiveButton("OK",null).show();
+        dialog().setTitle("Статистика текущей записи").setMessage(message).setPositiveButton("OK",null).show();
     }
     // Read Android's existing sticky battery status only. No vendor calls or ECU requests.
     private void sampleAndroidBattery(){
@@ -122,8 +135,8 @@ public final class MainActivity extends Activity {
         }
         private void center(Canvas c,String s,float x,float y,float size,int color,boolean heavy){textAt(c,s,x,y,size,color,heavy,Paint.Align.CENTER);}
         private void panel(Canvas c,float x,float y,float w,float h){
-            RectF r=new RectF(x,y,x+w,y+h);p.setStyle(Paint.Style.FILL);p.setShader(new LinearGradient(x,y,x,y+h,night?0xff101a27:0xff15283b,0xff05090f,Shader.TileMode.CLAMP));c.drawRoundRect(r,12,12,p);p.setShader(null);
-            p.setColor(0xff31475c);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.2f);c.drawRoundRect(r,12,12,p);p.setStyle(Paint.Style.FILL);
+            RectF r=new RectF(x,y,x+w,y+h);p.setStyle(Paint.Style.FILL);p.setColor(night?(w>900?0xff000000:0xff090909):(w>900?0xffffffff:0xfff5f8fb));c.drawRoundRect(r,12,12,p);p.setShader(null);
+            p.setColor(night?0xff303840:0xffb7c8d8);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.2f);c.drawRoundRect(r,12,12,p);p.setStyle(Paint.Style.FILL);
         }
         private void line(Canvas c,float x,float y,float xx,float yy,int color,float w){
             p.setShader(null);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(w);p.setColor(color);c.drawLine(x,y,xx,yy,p);p.setStyle(Paint.Style.FILL);
@@ -138,34 +151,34 @@ public final class MainActivity extends Activity {
         }
         @Override protected void onDraw(Canvas c){
             super.onDraw(c);
-            white=night?0xffc2d0df:0xffffffff;muted=night?0xff8096af:0xffc4d6e8;blue=night?0xff4294c4:0xff49ceff;
-            c.drawColor(0xff03060b);
+            white=night?0xffe6eef7:0xff102034;muted=night?0xff9aabba:0xff40556a;blue=night?0xff56bfff:0xff005cae;dim=night?0xff29343e:0xffc4d6e5;
+            c.drawColor(night?0xff000000:0xffffffff);
             float scale=Math.min(getWidth()/1000f,getHeight()/448f);
             if(scale<=0)return;c.save();c.translate((getWidth()-1000*scale)/2,(getHeight()-448*scale)/2);c.scale(scale,scale);
             long now=SystemClock.elapsedRealtime();boolean rpmOk=recording&&rpmEstimate>=0&&now-lastRpmTime<2000;boolean speedOk=recording&&speedEstimate>=0&&now-lastSpeedTime<2000;
             int rev=rpmEstimate,vel=speedEstimate;
             if(rpmOk){float step=Math.min(1f,Math.max(0.08f,(now-drawTime)/150f));smoothRpm=smoothRpm<0?rev:smoothRpm+(rev-smoothRpm)*step;}else smoothRpm=-1;drawTime=now;
             panel(c,4,4,992,440);
-            line(c,20,50,980,50,0xff245d84,2);
+            line(c,20,50,980,50,night?0xff245d84:0xffb5ccde,2);
             textAt(c,"//",25,30,25,0xffff4358,true,Paint.Align.LEFT);
             textAt(c,"HONDA CIVIC FK7",58,32,28,white,true,Paint.Align.LEFT);
-            textAt(c,"PERFORMANCE  /  v0.7",58,44,10,muted,false,Paint.Align.LEFT);
-            textAt(c,"READ ONLY  |  CAN LOGGER",975,29,14,muted,true,Paint.Align.RIGHT);
-            for(int i=0;i<8;i++){int color=0xff263648;if(rpmOk&&rev>=(i+1)*1000)color=i<5?blue:(i==5?0xffffc35a:0xffff4d62);dot(c,414+i*24,24,6,color);}
+            textAt(c,"PERFORMANCE  /  v0.8",58,44,10,muted,false,Paint.Align.LEFT);
+            textAt(c,"RAISE  /  READ ONLY",975,29,14,muted,true,Paint.Align.RIGHT);
+            for(int i=0;i<8;i++){int color=night?0xff263648:0xffd1dde7;if(rpmOk&&rev>=(i+1)*1000)color=i<5?blue:(i==5?0xffffc35a:0xffff4d62);dot(c,414+i*24,24,6,color);}
             // Main combined speed / RPM dial. Scale is illustrative, not a shift recommendation.
             float cx=500,cy=244,rad=166;
-            arc(c,cx,cy,rad,155,230,0xff26384e,21);
-            arc(c,cx,cy,rad+12,155,230,0xff344a60,1.4f);
-            arc(c,cx,cy,rad,155+230*7/8f,230/8f,0xff9a3548,21);
-            if(rpmOk){float f=Math.max(0,Math.min(1,smoothRpm/8000f));if(f>0){arc(c,cx,cy,rad,155,230*f,night?0xff173749:0xff145075,29);arc(c,cx,cy,rad,155,230*f,blue,21);}}
+            arc(c,cx,cy,rad,155,230,night?0xff26384e:0xffd2dfe9,21);
+            arc(c,cx,cy,rad+12,155,230,night?0xff344a60:0xff8ba3bb,1.4f);
+            arc(c,cx,cy,rad,155+230*7/8f,230/8f,night?0xff9a3548:0xffc52f48,21);
+            if(rpmOk){float f=Math.max(0,Math.min(1,smoothRpm/8000f));if(f>0){arc(c,cx,cy,rad,155,230*f,night?0xff173749:0xffc9e6fa,29);arc(c,cx,cy,rad,155,230*f,blue,21);}}
             for(int i=0;i<=40;i++){
                 double ang=Math.toRadians(155+230*i/40f);float r1=i%5==0?146:153;
                 line(c,cx+(float)Math.cos(ang)*r1,cy+(float)Math.sin(ang)*r1,cx+(float)Math.cos(ang)*164,cy+(float)Math.sin(ang)*164,i%5==0?white:muted,i%5==0?2:1);
                 if(i%5==0)center(c,String.valueOf(i/5),cx+(float)Math.cos(ang)*132,cy+(float)Math.sin(ang)*132+5,18,white,true);
             }
-            center(c,"x1000 RPM  •  TEST",cx,168,12,muted,false);
+            center(c,"x1000 RPM",cx,159,14,muted,true);
             center(c,speedOk?String.valueOf(vel):"—",cx,253,118,white,true);
-            center(c,"KM/H  •  TEST",cx,278,17,muted,true);
+            center(c,"KM/H",cx,278,19,muted,true);
             center(c,rpmOk?rev+" RPM":"— RPM",cx,310,29,blue,true);
             center(c,"MAX "+(maxSpeed>=0?maxSpeed+" km/h":"—"),cx,334,14,muted,true);
             // Unknown values deliberately remain unavailable.
@@ -175,7 +188,7 @@ public final class MainActivity extends Activity {
             center(c,"BAR",145,186,12,muted,false);center(c,"НЕТ ДАННЫХ",145,224,11,muted,false);
             panel(c,22,250,247,94);center(c,"GEAR / ПЕРЕДАЧА",145,273,13,muted,true);center(c,"—",145,318,38,white,true);
             panel(c,731,65,247,83);center(c,"CAN LOGGING",854,86,13,muted,true);
-            dot(c,762,110,5,recording?0xff48cfa1:muted);center(c,recording?"REC":"STANDBY",854,117,25,recording?0xff48cfa1:white,true);center(c,recording?((now-started)/1000)+" сек.":"Ожидание",854,136,11,muted,false);
+            dot(c,762,110,5,recording?(night?0xff48cfa1:0xff087649):muted);center(c,recording?"REC":"STANDBY",854,117,25,recording?(night?0xff48cfa1:0xff087649):white,true);center(c,recording?((now-started)/1000)+" сек.":"Ожидание",854,136,11,muted,false);
             panel(c,731,158,247,83);center(c,"VALID FRAMES",854,179,13,muted,true);center(c,String.valueOf(frames.get()),854,212,29,white,true);center(c,"DROP: "+drops.get(),854,230,11,muted,false);
             panel(c,731,251,247,93);center(c,"FUEL / ТОПЛИВО",854,274,13,muted,true);center(c,"— %",854,310,30,white,true);center(c,"НЕТ ДАННЫХ",854,330,11,muted,false);
             tile(c,22,358,150,"BOOST","—","BAR");tile(c,183,358,150,"ENGINE",rpmOk?String.valueOf(rev):"—","RPM");
@@ -196,7 +209,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 0.7");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 0.8");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -318,7 +331,7 @@ public final class MainActivity extends Activity {
     }
     private void mark(){
         if(!recording)return;String[] m={"Зажигание, мотор выключен","Мотор запущен, холостой ход","Дверь открыта","Дверь закрыта","Климат изменён вручную","Обычное наблюдение"};
-        new android.app.AlertDialog.Builder(this).setTitle("Метка только в журнале").setItems(m,(d,i)->note("marker",m[i])).show();
+        dialog().setTitle("Метка только в журнале").setItems(m,(d,i)->note("marker",m[i])).show();
     }
     private final Runnable tick=this::refresh;
     private void refresh(){
@@ -334,7 +347,7 @@ public final class MainActivity extends Activity {
         if(fs==null||fs.length==0){Toast.makeText(this,"Нет записей",Toast.LENGTH_SHORT).show();return;}
         Arrays.sort(fs,(x,y)->Long.compare(y.lastModified(),x.lastModified()));
         String[] names=new String[fs.length];for(int i=0;i<fs.length;i++)names[i]=fs[i].getName();
-        new android.app.AlertDialog.Builder(this).setTitle("Сохранить журнал в Download").setItems(names,(d,i)->{
+        dialog().setTitle("Сохранить журнал в Download").setItems(names,(d,i)->{
             exportFile=fs[i];
             if(Build.VERSION.SDK_INT<=28 && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
                 requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE},EXPORT);
@@ -394,7 +407,7 @@ public final class MainActivity extends Activity {
             final String result=saved,problem=error;
             ui.post(()->{busy=false;if(isFinishing()||isDestroyed())return;
                 status=result==null?"Ошибка сохранения: "+problem:"TXT: "+result;
-                new android.app.AlertDialog.Builder(this).setTitle(result==null?"Не удалось экспортировать":"TXT сохранён")
+                dialog().setTitle(result==null?"Не удалось экспортировать":"TXT сохранён")
                     .setMessage(result==null?"Исходный журнал сохранён внутри приложения. "+problem:result+"\n\nОткрой обычный файловый менеджер и скопируй файл на флешку.")
                     .setPositiveButton("OK",null).show();
             });
