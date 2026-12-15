@@ -698,6 +698,8 @@ public final class MainActivity extends Activity {
         private int ink,muted,red,edge,base,panel,accent;
         private float swipeX,swipeY;
         private float viewScale=1,offsetX,offsetY;
+        private final Bitmap civicProfile=loadProfile();
+        private Bitmap loadProfile(){try(InputStream in=getAssets().open("civic_fk7_profile.webp")){return BitmapFactory.decodeStream(in);}catch(Exception e){return null;}}
         Dashboard(){super(MainActivity.this);setContentDescription("Honda Performance track telemetry");}
         private void fill(int color){p.setShader(null);p.setStyle(Paint.Style.FILL);p.setColor(color);}
         private void text(Canvas c,String s,float x,float y,float size,int color,boolean bold,Paint.Align align){fill(color);p.setTypeface(bold?heavy:normal);p.setTextSize(size);p.setTextAlign(align);c.drawText(s,x,y,p);}
@@ -777,33 +779,97 @@ public final class MainActivity extends Activity {
             l(c,"Тест под нагрузкой — на закрытой площадке. Кнопку нажимает пассажир.",35,407,13,muted,false);
             l(c,"После STOP фрагменты войдут в общий ZIP. Команды автомобилю не отправляются.",35,426,12,muted,false);
         }
+        private void dashMetric(Canvas c,String name,String value,String unit,float x,float y,float end){
+            l(c,name,x,y,15,muted,true);l(c,value,x,y+32,29,ink,true);
+            text(c,unit,end-4,y+29,11,muted,false,Paint.Align.RIGHT);
+            line(c,x,y+43,end,y+43,edge,0.8f);line(c,x,y+43,x+25,y+43,red,2);
+        }
+        private void classicCockpit(Canvas c,boolean rpmOk,boolean speedOk,int rev,int vel){
+            float cx=500,cy=210,rad=147;float angle=145,sweep=250;
+            // Symmetric arc around the true center, open at the bottom.
+            angle=145;sweep=250;
+            arc(c,cx,cy,rad,angle,sweep,edge,4);arc(c,cx,cy,rad,angle+sweep*7/8f,sweep/8f,red,5);
+            if(rpmOk){float q=Math.min(sweep,Math.max(0,sweep*smoothRpm/8000f));arc(c,cx,cy,rad,angle,q,ink,10);if(q>sweep*7/8f)arc(c,cx,cy,rad,angle+sweep*7/8f,q-sweep*7/8f,red,10);}
+            for(int i=0;i<=40;i++){double a=Math.toRadians(angle+sweep*i/40f);float u=(float)Math.cos(a),v=(float)Math.sin(a);line(c,cx+u*(rad-7),cy+v*(rad-7),cx+u*(rad-(i%5==0?19:12)),cy+v*(rad-(i%5==0?19:12)),i%5==0?muted:edge,i%5==0?1.7f:0.8f);}
+            for(int i=0;i<=8;i++){double a=Math.toRadians(angle+sweep*i/8f);mid(c,String.valueOf(i),cx+(float)Math.cos(a)*(rad+17),cy+(float)Math.sin(a)*(rad+17)+5,15,ink,true);}
+            mid(c,"RPM ×1000",500,143,13,muted,true);
+            mid(c,speedOk?String.valueOf(vel):gpsFresh()?fmt(gpsKmh,0):"—",500,248,112,ink,true);
+            mid(c,speedOk?"km/h • CAN":gpsFresh()?"km/h • GPS":"km/h",500,274,16,muted,true);mid(c,rpmOk?rev+" RPM":"— RPM",500,315,29,red,true);
+            dashMetric(c,"COOLANT","—","°C",26,48,153);dashMetric(c,"CVT","—","°C",175,48,303);
+            dashMetric(c,"OIL TEMP","—","°C",26,135,153);dashMetric(c,"BATTERY","—","V",175,135,303);
+            dashMetric(c,"BOOST","—","bar",26,222,153);dashMetric(c,"OIL LIFE",fmt(Math.max(0,oilRemaining()),0),"км",175,222,303);
+            l(c,"Ручной остаток",175,284,10,muted,false);
+            dashMetric(c,"TRIP A",tripDistance(),"км",720,38,974);
+            dashMetric(c,"СРЕДНИЙ РАСХОД",consumption(101,106),"л/100 км",720,112,974);
+            dashMetric(c,"ЗАПАС ХОДА*",remaining(),"км",720,186,974);
+            dashMetric(c,"GPS",gpsFresh()?fmt(gpsKmh,0):"—","км/ч",720,260,974);
+            rule(c,24,352,976);
+            l(c,"ПОЕЗДКА",26,374,13,muted,true);l(c,observedSeconds>0?fmt(distanceKm,2)+" км":"—",26,409,30,red,true);
+            mid(c,"MAX SPEED",500,374,13,muted,true);mid(c,maxSpeed>=0?maxSpeed+" км/ч":"—",500,409,30,ink,true);
+            text(c,"CAN FRAMES",973,374,13,muted,true,Paint.Align.RIGHT);text(c,String.valueOf(frames.get()),973,409,30,red,true,Paint.Align.RIGHT);
+        }
+        private float trackY(float x){return 93-65*Math.min(1,Math.max(0,(x-24)/305f));}
+        private void digitalSpeed(Canvas c,String v,float center,float top,float height){
+            if(!v.matches("[0-9]+")){mid(c,v,center,top+height*.85f,height*.9f,ink,true);return;}
+            float w=height*.64f,gap=height*.12f,x=center-(v.length()*w+(v.length()-1)*gap)/2;
+            int[] masks={63,6,91,79,102,109,125,7,127,111};
+            for(int i=0;i<v.length();i++){int mask=masks[v.charAt(i)-'0'];c.save();c.translate(x+i*(w+gap),top);c.scale(w/100,height/160);
+                int[][] seg={{13,0,85,0,99,13,85,25,15,25,0,12},{88,16,100,29,100,65,87,78,74,65,74,29},{88,82,100,95,100,131,87,145,74,131,74,95},{13,135,85,135,99,148,86,160,14,160,0,148},{0,95,13,82,26,95,26,131,13,145,0,131},{0,29,13,16,26,29,26,65,13,78,0,65},{14,68,85,68,98,80,85,92,14,92,1,80}};
+                for(int q=0;q<7;q++)if((mask&(1<<q))!=0){float[] xy=new float[seg[q].length];for(int j=0;j<xy.length;j++)xy[j]=seg[q][j];poly(c,ink,xy);}
+                c.restore();
+            }
+        }
         private void trackCockpit(Canvas c,boolean rpmOk,boolean speedOk,int rev,int vel){
-            // Sloped, then horizontal segmented rev strip inspired by the selected reference.
             float progress=rpmOk?Math.min(1,Math.max(0,smoothRpm/8000f)):0;
             for(int i=0;i<32;i++){
-                float xx=22+i*29.8f,yy=114-88*Math.min(1,i/10f),ny=114-88*Math.min(1,(i+1)/10f);
-                int color=i>=28?0xff6e1825:edge;if((i+1)/32f<=progress)color=i>=28?red:hot();
-                poly(c,color,xx,yy,xx+27,ny,xx+27,ny+47,xx,yy+47);
+                float xx=25+i*29.55f,nx=xx+27.1f,yy=trackY(xx),ny=trackY(nx);
+                int color=i>=28?(night?0xff681320:0xffe6a8b0):(night?0xff24272c:0xffd9dce1);
+                if((i+1)/32f<=progress)color=i>=28?red:ink;
+                poly(c,color,xx,yy, nx,ny, nx,ny+42,xx,yy+42);
+                line(c,xx,yy,nx,ny,i>=28?red:muted,.9f);
             }
-            for(int i=0;i<=8;i++){float xx=25+i*119,yy=114-88*Math.min(1,i/2.5f)+64;mid(c,String.valueOf(i),xx,yy,13,muted,true);}
-            text(c,rpmOk?rev+" RPM":"— RPM",972,116,24,ink,true,Paint.Align.RIGHT);
-            l(c,"BOOST",26,210,14,muted,true);l(c,"—",26,253,36,ink,true);l(c,"bar • поиск",26,275,12,muted,false);
-            l(c,"OIL LIFE",26,310,14,muted,true);l(c,oilLabel(),26,350,28,ink,true);
-            mid(c,speedOk?String.valueOf(vel):gpsFresh()?fmt(gpsKmh,0):"—",500,290,142,ink,true);mid(c,speedOk?"KM/H • CAN":gpsFresh()?"KM/H • GPS":"KM/H",500,315,18,muted,true);
-            mid(c,"GEAR",790,201,14,muted,true);mid(c,"—",790,279,79,ink,true);mid(c,"P  R  N  D  S",790,305,15,muted,true);
-            l(c,"GPS",880,208,12,muted,true);l(c,gpsFresh()?fmt(gpsKmh,0):"—",880,243,29,ink,true);
-            rule(c,25,367,975);l(c,"TRIP A   "+tripDistance()+" км",25,402,18,ink,true);mid(c,"РАСХОД   "+consumption(101,106)+" л/100",500,402,18,ink,true);text(c,"ЗАПАС*   "+remaining()+" км",975,402,18,ink,true,Paint.Align.RIGHT);
+            line(c,24,trackY(24)-5,329,trackY(329)-5,red,1.8f);line(c,329,trackY(329)-5,972,trackY(972)-5,red,1.8f);
+            for(int i=0;i<=8;i++){float xx=25+i*118;mid(c,String.valueOf(i),xx,trackY(xx)+57,15,i>=7?red:muted,true);}
+            text(c,rpmOk?rev+" RPM":"— RPM",973,121,29,ink,true,Paint.Align.RIGHT);
+            line(c,25,134,975,134,edge,.8f);
+            dashMetric(c,"OIL TEMP","—","°C",26,170,235);dashMetric(c,"COOLANT","—","°C",26,229,235);
+            dashMetric(c,"OIL LIFE",fmt(Math.max(0,oilRemaining()),0),"км",26,288,235);
+            line(c,256,164,235,337,red,1.5f);
+            if(night){for(int i=0;i<7;i++){float yy=294+i*7;line(c,300-i*5,yy,700+i*5,yy,0x263e0c15,.8f);}for(int i=0;i<9;i++)line(c,500,284,290+i*52,340,0x263e0c15,.8f);}
+            digitalSpeed(c,speedOk?String.valueOf(vel):gpsFresh()?fmt(gpsKmh,0):"—",500,163,138);
+            mid(c,speedOk?"KM/H • CAN":gpsFresh()?"KM/H • GPS":"KM/H",500,329,18,muted,true);
+            mid(c,"GEAR",780,180,14,muted,true);mid(c,"—",780,267,74,ink,true);mid(c,"P  R  N  D  S",780,298,15,muted,true);
+            line(c,849,168,834,313,edge,1);mid(c,"GPS",916,185,13,muted,true);mid(c,gpsFresh()?fmt(gpsKmh,0):"—",916,243,38,ink,true);mid(c,"KM/H",916,264,12,muted,true);
+            rule(c,24,350,976);flatMetric(c,"TRIP A",tripDistance(),"км",35,372);
+            flatMetric(c,"СРЕДНИЙ РАСХОД",consumption(101,106),"л/100 км",370,372);
+            flatMetric(c,"ЗАПАС ХОДА*",remaining(),"км",735,372);
+            line(c,322,363,302,426,red,1.6f);line(c,687,363,667,426,red,1.6f);
+        }
+        private void techIcon(Canvas c,int i,float x,float y){
+            fill(ink);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.7f);
+            if(i==0){Path q=new Path();q.moveTo(x,y+5);q.lineTo(x+7,y+9);q.lineTo(x+22,y+9);q.lineTo(x+32,y+2);q.lineTo(x+25,y+18);q.lineTo(x+7,y+18);q.close();c.drawPath(q,p);c.drawLine(x+9,y+3,x+21,y+3,p);}
+            else if(i==1){c.drawRect(x+4,y+4,x+28,y+20,p);c.drawLine(x,y+9,x+4,y+9,p);c.drawLine(x+12,y,x+22,y,p);}
+            else if(i==2){c.drawRoundRect(x+9,y,x+25,y+23,4,4,p);c.drawLine(x+17,y+5,x+17,y+18,p);}
+            else if(i==3||i==4){c.drawRoundRect(x+12,y,x+20,y+18,4,4,p);c.drawCircle(x+16,y+19,5,p);c.drawLine(x+24,y+4,x+31,y+4,p);}
+            else if(i>=5&&i<=8){c.drawCircle(x+16,y+12,11,p);c.drawCircle(x+16,y+12,4,p);if(i<=6)c.drawArc(x+3,y-1,x+29,y+25,20,100,false,p);}
+            else if(i==9){c.drawOval(x+6,y-2,x+26,y+26,p);for(int j=0;j<3;j++)c.drawLine(x+10+j*5,y+5,x+10+j*5,y+19,p);}
+            else if(i==10){c.drawRect(x+2,y+5,x+30,y+22,p);c.drawLine(x+7,y+2,x+12,y+2,p);c.drawLine(x+21,y+2,x+26,y+2,p);c.drawLine(x+8,y+13,x+15,y+13,p);c.drawLine(x+22,y+10,x+22,y+17,p);c.drawLine(x+18,y+13,x+26,y+13,p);}
+            else{c.drawRoundRect(x+5,y+2,x+15,y+22,2,2,p);c.drawRect(x+20,y+7,x+30,y+22,p);}
+            p.setStyle(Paint.Style.FILL);
         }
         private void technicalScreen(Canvas c){
-            l(c,"HONDA CIVIC FK7",27,80,17,ink,true);text(c,fmt(currentOdoEstimate(),0)+" км • оценка",973,80,17,ink,true,Paint.Align.RIGHT);
-            // Original vector side silhouette, no claim of actual component condition.
-            Path body=new Path();body.moveTo(212,177);body.lineTo(232,144);body.lineTo(321,125);body.cubicTo(375,89,421,91,493,91);body.cubicTo(560,92,595,118,640,132);body.lineTo(730,149);body.lineTo(770,172);body.lineTo(774,187);body.lineTo(738,190);body.cubicTo(730,153,684,153,674,190);body.lineTo(353,190);body.cubicTo(343,153,297,153,287,190);body.lineTo(219,187);body.close();
-            fill(night?0xff17191d:0xffe6e9ed);c.drawPath(body,p);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.7f);p.setColor(hot());c.drawPath(body,p);p.setStyle(Paint.Style.FILL);
-            poly(c,edge,365,126,409,101,492,101,541,109,586,132,365,132);line(c,490,102,490,132,base,2);
-            for(int xx:new int[]{320,707}){fill(base);c.drawCircle(xx,185,24,p);fill(edge);c.drawCircle(xx,185,17,p);fill(hot());c.drawCircle(xx,185,6,p);}
-            line(c,320,160,165,120,hot(),1);l(c,"FRONT BRAKES",30,117,13,muted,true);line(c,707,160,855,120,hot(),1);l(c,"REAR BRAKES",855,117,13,muted,true);mid(c,"ENGINE / OIL",500,166,12,ink,true);
+            l(c,"HONDA CIVIC FK7",27,79,20,ink,true);l(c,"HATCHBACK 1.5 TURBO",27,97,11,muted,false);
+            text(c,fmt(currentOdoEstimate(),0)+" км • оценка",973,80,17,ink,true,Paint.Align.RIGHT);
+            l(c,"OIL LIFE",27,145,14,muted,true);l(c,oilLabel(),27,177,28,hot(),true);l(c,"Ручной остаток • по журналу",27,194,10,muted,false);
+            if(civicProfile!=null){fill(Color.WHITE);p.setFilterBitmap(true);c.drawBitmap(civicProfile,null,new RectF(285,91,774,207),p);p.setFilterBitmap(false);}
+            else{l(c,"CIVIC FK7",390,158,30,muted,true);}
+            l(c,"ТЕХРЕВИЗИЯ",811,140,12,muted,true);l(c,"ОСМОТР",811,164,19,ink,true);l(c,"По данным владельца",811,181,11,muted,false);
             rule(c,24,211,976);
-            for(int i=0;i<techNames.length;i++){float x=24+(i%4)*240,y=220+(i/4)*55;l(c,techNames[i],x,y+15,13,muted,true);String v=techValue(i);if(v.length()>23)v=v.substring(0,22)+"…";l(c,v,x,y+39,19,i==0?hot():ink,true);}
+            for(int i=0;i<techNames.length;i++){float x=24+(i%4)*240,y=220+(i/4)*55;
+                techIcon(c,i,x+1,y+9);line(c,x+39,y+6,x+31,y+43,hot(),1.4f);
+                l(c,techNames[i],x+47,y+15,13,muted,true);String v=techValue(i);if(v.length()>20)v=v.substring(0,19)+"…";l(c,v,x+47,y+39,19,i==0?hot():ink,true);
+                rule(c,x,y+50,x+224);
+            }
             rule(c,24,389,976);action(c,"ОДОМЕТР",24,419);action(c,"GPS НАСТРОЙКА",650,419);
         }
         private void moduleScreen(Canvas c,boolean rpmOk,int rev){
@@ -839,8 +905,8 @@ public final class MainActivity extends Activity {
             }else if(page==4&&y>=375){if(x<500)showFuel();else exportFuel();}
             else if(page==5&&y>=355){if(x<500)chooseBundle();else showMenu();}
             else if(page==6&&y>=375)showCircuit();
-            else if(page==8){if(y>=350){if(x<600)startBoostTest();else boostReference();}}
-            else if(page==7){if(y>=397){if(x<500)editTechOdo();else configureSpeedGps();}else if(y>=220){int i=(int)((x-20)/240)+4*(int)((y-220)/55);if(i>=0&&i<techNames.length)techEdit(i);}else if(y>=76){if(x<360)techEdit(5);else if(x>645)techEdit(6);else techEdit(0);}}
+            else if(page==8){if(y>=350&&y<397){if(x<600)startBoostTest();else boostReference();}}
+            else if(page==7){if(y>=397){if(x<500)editTechOdo();else configureSpeedGps();}else if(y>=220){int i=(int)((x-20)/240)+4*(int)((y-220)/55);if(i>=0&&i<techNames.length)techEdit(i);}else if(y>=76){if(x<285)techEdit(0);else if(x<500)techEdit(5);else if(x<775)techEdit(6);else techEdit(1);}}
             else if(page==1&&y>=375)selectPage(4);
             else if(page==2&&y>=375)showMenu();
             performClick();return true;
@@ -858,21 +924,7 @@ public final class MainActivity extends Activity {
             text(c,"1.7   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
             }
             if(page==0){
-                if(cockpit==1){trackCockpit(c,rpmOk,speedOk,rev,vel);}else{
-                float cx=500,cy=235,rad=165;
-                arc(c,cx,cy,rad,180,210,edge,3);arc(c,cx,cy,rad,180+210*7/8f,210/8f,red,4);
-                if(rpmOk&&smoothRpm>=0){float sweep=Math.min(210,210*smoothRpm/8000f);arc(c,cx,cy,rad,180,sweep,ink,10);if(sweep>210*7/8f)arc(c,cx,cy,rad,180+210*7/8f,sweep-210*7/8f,red,10);}
-                for(int i=0;i<=8;i++){double ang=Math.toRadians(180+210*i/8f);mid(c,String.valueOf(i),cx+(float)Math.cos(ang)*(rad+17),cy+(float)Math.sin(ang)*(rad+17)+4,13,muted,true);}
-                mid(c,"RPM ×1000",500,130,13,muted,true);mid(c,speedOk?String.valueOf(vel):gpsFresh()?fmt(gpsKmh,0):"—",500,247,126,ink,true);mid(c,speedOk?"km/h • CAN":gpsFresh()?"km/h • GPS":"km/h",500,276,17,muted,true);mid(c,rpmOk?rev+" RPM":"— RPM",500,310,27,red,true);
-                small(c,27,45,"COOLANT","—","°C");small(c,165,45,"CVT","—","°C");
-                small(c,27,128,"OIL TEMP","—","°C");small(c,165,128,"BATTERY","—","V");
-                rule(c,27,192,286);small(c,27,218,"BOOST","—","bar • поиск");small(c,165,218,"OIL LIFE",fmt(Math.max(0,oilRemaining()),0),"км • ручной");
-                small(c,740,45,"TRIP A",tripDistance(),"км");small(c,740,128,"СРЕДНИЙ РАСХОД",consumption(101,106),"л/100 км");small(c,740,211,"ЗАПАС ХОДА*",remaining(),"км • сверить");small(c,740,292,"GPS",gpsFresh()?fmt(gpsKmh,0):"—","км/ч");
-                rule(c,26,352,974);
-                l(c,"ПОЕЗДКА",27,375,12,muted,true);l(c,observedSeconds>0?fmt(distanceKm,2)+" км":"—",27,410,29,red,true);
-                mid(c,"MAX SPEED",500,375,12,muted,true);mid(c,maxSpeed>=0?maxSpeed+" км/ч":"—",500,410,29,ink,true);
-                text(c,"CAN FRAMES",973,375,12,muted,true,Paint.Align.RIGHT);text(c,String.valueOf(frames.get()),973,410,29,red,true,Paint.Align.RIGHT);
-                }
+                if(cockpit==1)trackCockpit(c,rpmOk,speedOk,rev,vel);else classicCockpit(c,rpmOk,speedOk,rev,vel);
                 mid(c,cockpit==0?"‹   ●  ○   ›":"‹   ○  ●   ›",500,438,12,muted,true);
             }else if(page==1){
                 heading(c,"Trip","Скорость по CAN • последние 60 с",35,82);graph(c,graphSpeed,35,119,580,164,60,false);
