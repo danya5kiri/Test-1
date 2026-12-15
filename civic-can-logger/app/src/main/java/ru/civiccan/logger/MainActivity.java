@@ -65,6 +65,9 @@ public final class MainActivity extends Activity {
     private final AtomicLong frames=new AtomicLong();
     private long written;
     private File currentFile, exportFile;
+    private volatile File latestBundle;
+    private volatile String latestBundlePath;
+    private boolean foreground;
     private BufferedOutputStream writer;
     private ServiceConnection connection;
     private IBinder module;
@@ -112,7 +115,7 @@ public final class MainActivity extends Activity {
     private void immersive(){getWindow().getDecorView().setSystemUiVisibility(5894);}
     @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)immersive();}
     private void showMenu(){
-        String[] items={"Начать запись","Стоп записи","Сохранить TXT","Статистика поездки","Отметка в журнале","CAN Intelligence","Эталон с приборки","Экспорт APK TEYES","BOOST Finder","Выйти"};
+        String[] items={"Начать запись","Стоп записи","Сохранить TXT","Статистика поездки","Отметка в журнале","CAN Intelligence","Эталон с приборки","Экспорт APK TEYES","BOOST Finder","Отправить ZIP на почту","Выйти"};
         dialog().setTitle("Журналы • только на стоянке")
           .setMessage(status+"\nСобытий: "+events.get()+" | Пакетов: "+frames.get()+" | Потерь: "+drops.get())
           .setPositiveButton("Закрыть",null)
@@ -126,7 +129,8 @@ public final class MainActivity extends Activity {
               if(i==6)reference();
               if(i==7)exportSystem();
               if(i==8){try{JSONObject report=boostReport();dialog().setTitle("BOOST Finder • не подтверждено").setMessage("Полей: "+report.getInt("scanned_fields")+" | Кандидатов: "+report.getInt("ranked_fields")+" | Участков роста RPM: "+report.getLong("moving_rpm_rise_samples")+"\nОтчёт сохраняется автоматически при остановке.").setPositiveButton("OK",null).show();}catch(Exception ignored){}}
-              if(i==9)finish();
+              if(i==9)chooseBundle();
+              if(i==10)finish();
           }).show()).show();
     }
     private void showStats(){
@@ -360,7 +364,7 @@ public final class MainActivity extends Activity {
             int rev=rpmEstimate,vel=speedEstimate;if(rpmOk){float step=Math.min(1f,Math.max(0.08f,(now-drawTime)/150f));smoothRpm=smoothRpm<0?rev:smoothRpm+(rev-smoothRpm)*step;}else smoothRpm=-1;drawTime=now;
             polygon(c,night?0xff08121f:0xffe7effb,0,0,1000,0,1000,33,390,33,350,55,0,55);
             polygon(c,red,19,12,26,12,13,39,6,39);polygon(c,red,31,12,38,12,25,39,18,39);
-            label(c,"HONDA CIVIC FK7",48,30,27,ink,true,Paint.Align.LEFT);label(c,"PERFORMANCE  1.1  /  READ ONLY",48,46,11,muted,false,Paint.Align.LEFT);
+            label(c,"HONDA CIVIC FK7",48,30,27,ink,true,Paint.Align.LEFT);label(c,"PERFORMANCE  1.1 MAIL  /  READ ONLY",48,46,11,muted,false,Paint.Align.LEFT);
             line(c,0,55,350,55,blue,1.8f);line(c,350,55,390,33,blue,1.8f);line(c,390,33,1000,33,blue,1.8f);
             label(c,recording?"● REC":"● STANDBY",977,24,16,recording?(night?0xff4cdea4:0xff087649):muted,true,Paint.Align.RIGHT);
             // Large central dial, shaded surface and segmented tachometer arc.
@@ -398,11 +402,11 @@ public final class MainActivity extends Activity {
         events.set(0);drops.set(0);frames.set(0);live.clear();tripValues.clear();synchronized(parseLock){stream.clear();signals.clear();boostFields.clear();motion.clear();motionAt=0;boostRiseCount=0;rpmEstimate=-1;lastRpmTime=0;speedEstimate=-1;maxSpeed=-1;lastSpeedTime=0;distanceKm=0;observedSeconds=0;lastSpeedExact=-1;shownMaxRpm=-1;}smoothRpm=-1;nextBatterySample=0;androidMv=-1;storageFailed=false;started=SystemClock.elapsedRealtime();
         disk.execute(()->{
             try{
-                pending.clear();File dir=new File(getFilesDir(),"logs");if(!dir.exists()&&!dir.mkdirs())throw new IOException("mkdir");
+                pending.clear();latestBundle=null;latestBundlePath=null;File dir=new File(getFilesDir(),"logs");if(!dir.exists()&&!dir.mkdirs())throw new IOException("mkdir");
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.1 BOOST Finder");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.1 BOOST Mail");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -507,7 +511,7 @@ public final class MainActivity extends Activity {
         ServiceConnection old=connection;boolean wasBound=bound;connection=null;bound=false;
         ipc.execute(()->{unsubscribe();ui.post(()->{
             if(wasBound&&old!=null)try{unbindService(old);}catch(Exception ignored){}
-            if(!disk.isShutdown())disk.execute(()->{drain();close();ui.post(()->{busy=false;status="Запись остановлена: "+reason;});});
+            if(!disk.isShutdown())disk.execute(()->{drain();close();ui.post(()->{busy=false;status="Запись остановлена: "+reason;if(reason.equals("manual")&&foreground&&!isFinishing()&&!isDestroyed()&&latestBundle!=null)offerBundle(latestBundle);});});
         });});
     }
     private void write(String s)throws IOException{
@@ -533,7 +537,91 @@ public final class MainActivity extends Activity {
                 report.delete();
             }catch(Exception e){android.util.Log.w("HondaPerformance","Local report export failed",e);}
             try{savePublic(currentFile);}catch(Exception e){try{copyToDir(currentFile,getExternalFilesDir("CivicCAN"));}catch(Exception ignored){}}
+            try{createBundle(currentFile);}catch(Exception e){android.util.Log.w("HondaPerformance","ZIP creation failed",e);}
         }
+    }
+    private void createBundle(File log)throws Exception{
+        File dir=new File(getFilesDir(),"bundles");if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("mkdir");
+        String name=log.getName().replace("Civic-CAN-","Honda-Performance-").replace(".txt",".zip");
+        File zip=new File(dir,name),tmp=new File(dir,name+".tmp");
+        try(java.util.zip.ZipOutputStream out=new java.util.zip.ZipOutputStream(new BufferedOutputStream(new FileOutputStream(tmp)))){
+            out.putNextEntry(new java.util.zip.ZipEntry(log.getName()));
+            copyLog(log,out);out.closeEntry();
+            out.putNextEntry(new java.util.zip.ZipEntry(log.getName().replace("Civic-CAN-","BOOST-report-")));
+            out.write(boostReport().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
+        }catch(Exception e){tmp.delete();throw e;}
+        if(!tmp.renameTo(zip)){tmp.delete();throw new IOException("rename");}
+        latestBundle=zip;
+        try{if(Build.VERSION.SDK_INT>=29){publishBundleUri(zip);latestBundlePath="Download/CivicCAN/"+zip.getName();}else latestBundlePath=savePublic(zip);}catch(Exception e){try{latestBundlePath=copyToDir(zip,getExternalFilesDir("CivicCAN"));}catch(Exception ignored){}}
+        File[] old=dir.listFiles((d,n)->n.endsWith(".zip"));
+        if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-10;i++)if(!old[i].equals(zip))old[i].delete();}
+    }
+    private void offerBundle(File zip){
+        dialog().setTitle("Пакет логов готов").setMessage(zip.getName()+"\nCAN + BOOST report, одно вложение.\n"+(latestBundlePath==null?"Сохранён внутри приложения.":latestBundlePath)+"\nДля отправки выберите почтовое приложение.").setNegativeButton("Позже",null).setPositiveButton("Отправить на почту",(d,w)->emailAddress(zip)).show();
+    }
+    private void chooseBundle(){
+        if(busy||recording){Toast.makeText(this,"Сначала остановите запись",Toast.LENGTH_SHORT).show();return;}
+        File[] list=new File(getFilesDir(),"bundles").listFiles((d,n)->n.endsWith(".zip"));
+        if(list==null||list.length==0){Toast.makeText(this,"Нет сохранённых ZIP",Toast.LENGTH_SHORT).show();return;}
+        Arrays.sort(list,(x,y)->Long.compare(y.lastModified(),x.lastModified()));
+        String[] names=new String[list.length];for(int i=0;i<list.length;i++)names[i]=list[i].getName();
+        dialog().setTitle("Выбрать пакет логов").setItems(names,(d,i)->emailAddress(list[i])).show();
+    }
+    private void emailAddress(File zip){
+        if(busy||recording||!zip.isFile())return;
+        EditText address=new EditText(this);address.setSingleLine(true);address.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        address.setHint("Адрес получателя");address.setText(getPreferences(MODE_PRIVATE).getString("logs_email",""));
+        dialog().setTitle("Отправка пакета логов").setView(address).setNegativeButton("Отмена",null).setPositiveButton("Открыть письмо",(d,w)->{
+            String mail=address.getText().toString().trim();
+            if(!mail.isEmpty()&&!android.util.Patterns.EMAIL_ADDRESS.matcher(mail).matches()){Toast.makeText(this,"Проверьте адрес",Toast.LENGTH_LONG).show();return;}
+            getPreferences(MODE_PRIVATE).edit().putString("logs_email",mail).apply();
+            shareBundle(zip,mail);
+        }).show();
+    }
+    private void shareBundle(File zip,String mail){
+        if(busy||recording)return;
+        if(Build.VERSION.SDK_INT<29){dialog().setTitle("Отправка вручную").setMessage("Откройте почтовое приложение и приложите ZIP из Download/CivicCAN.").setPositiveButton("OK",null).show();return;}
+        busy=true;status="Подготовка вложения…";
+        disk.execute(()->{
+            android.net.Uri uri=null;
+            try{
+                String saved=getPreferences(MODE_PRIVATE).getString("bundle_uri:"+zip.getName(),"");
+                if(!saved.isEmpty()){
+                    android.net.Uri u=android.net.Uri.parse(saved);
+                    try(android.os.ParcelFileDescriptor fd=getContentResolver().openFileDescriptor(u,"r")){if(fd!=null)uri=u;}catch(Exception ignored){}
+                }
+                if(uri==null)uri=publishBundleUri(zip);
+            }catch(Exception e){android.util.Log.w("HondaPerformance","Mail attachment unavailable",e);}
+            final android.net.Uri attachment=uri;
+            ui.post(()->{
+                busy=false;if(isFinishing()||isDestroyed()||!foreground)return;
+                if(attachment==null){dialog().setTitle("Не удалось открыть вложение").setMessage("ZIP сохранён внутри приложения; проверьте доступ к Download/CivicCAN.").setPositiveButton("OK",null).show();return;}
+                Intent send=new Intent(Intent.ACTION_SEND).setType("application/zip");
+                if(!mail.isEmpty())send.putExtra(Intent.EXTRA_EMAIL,new String[]{mail});
+                send.putExtra(Intent.EXTRA_SUBJECT,"Honda Performance — CAN / BOOST logs");
+                send.putExtra(Intent.EXTRA_TEXT,"Пакет журналов поездки для анализа BOOST.");
+                send.putExtra(Intent.EXTRA_STREAM,attachment);
+                send.setClipData(android.content.ClipData.newRawUri("Honda logs",attachment));
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try{startActivity(Intent.createChooser(send,"Выберите почтовое приложение"));status="Пакет подготовлен к отправке";}
+                catch(Exception e){dialog().setTitle("Почтовое приложение недоступно").setMessage("ZIP остаётся в Download/CivicCAN. Отправьте его с телефона или компьютера.").setPositiveButton("OK",null).show();}
+            });
+        });
+    }
+    private android.net.Uri publishBundleUri(File src)throws Exception{
+        android.content.ContentValues v=new android.content.ContentValues();
+        v.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,src.getName());v.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"application/zip");
+        v.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/CivicCAN");
+        v.put(android.provider.MediaStore.MediaColumns.IS_PENDING,1);
+        android.net.Uri uri=getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,v);
+        if(uri==null)throw new IOException("MediaStore unavailable");
+        try{
+            try(OutputStream out=getContentResolver().openOutputStream(uri,"w")){copyLog(src,out);}
+            v.clear();v.put(android.provider.MediaStore.MediaColumns.IS_PENDING,0);
+            if(getContentResolver().update(uri,v,null,null)<1)throw new IOException("Publish failed");
+            getPreferences(MODE_PRIVATE).edit().putString("bundle_uri:"+src.getName(),uri.toString()).apply();
+            return uri;
+        }catch(Exception e){try{getContentResolver().delete(uri,null,null);}catch(Exception ignored){}throw e;}
     }
     private void mark(){
         if(!recording)return;String[] m={"Зажигание, мотор выключен","Мотор запущен, холостой ход","Дверь открыта","Дверь закрыта","Климат изменён вручную","Обычное наблюдение"};
@@ -619,6 +707,7 @@ public final class MainActivity extends Activity {
             });
         });
     }
-    @Override protected void onStop(){if(recording||(busy&&status.equals("Подготовка")))end("app_background");super.onStop();}
+    @Override protected void onResume(){super.onResume();foreground=true;}
+    @Override protected void onStop(){foreground=false;if(recording||(busy&&status.equals("Подготовка")))end("app_background");super.onStop();}
     @Override protected void onDestroy(){ui.removeCallbacks(tick);if(recording||(busy&&status.equals("Подготовка")))end("destroy");ipc.shutdown();disk.execute(()->{drain();close();});disk.shutdown();super.onDestroy();}
 }
