@@ -43,10 +43,10 @@ public final class MainActivity extends Activity {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(0xff111217);root.setPadding(dp(12),dp(6),dp(12),dp(6));
-        root.addView(txt("CIVIC CAN LOGGER 0.3  /  READ ONLY",22,0xffff495a));
+        root.addView(txt("CIVIC CAN LOGGER 0.4  /  READ ONLY",22,0xffff495a));
         state=txt("",14,0xffbec2ce);root.addView(state);
         LinearLayout nav=new LinearLayout(this);
-        start=btn("Начать запись",this::begin);stop=btn("Стоп",()->end("manual"));marker=btn("Отметка",this::mark);save=btn("Экспорт TXT",this::export);
+        start=btn("Начать запись",this::begin);stop=btn("Стоп",()->end("manual"));marker=btn("Отметка",this::mark);save=btn("Сохранить TXT",this::export);
         for(Button v:new Button[]{start,stop,marker,save})nav.addView(v,new LinearLayout.LayoutParams(0,-2,1));root.addView(nav);
         LinearLayout m=new LinearLayout(this);
         rpm=txt("RPM? [16]: —",18,0xffffffff);speed=txt("Скорость? [14]: —",18,0xffffffff);
@@ -68,7 +68,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 0.3");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 0.4");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -171,25 +171,77 @@ public final class MainActivity extends Activity {
         if(recording&&SystemClock.elapsedRealtime()-started>DURATION)end("time_limit");ui.postDelayed(tick,500);
     }
     private void export(){
-        if(busy)return;File[] fs=new File(getFilesDir(),"logs").listFiles((d,n)->n.endsWith(".txt"));
+        if(busy)return;
+        File[] fs=new File(getFilesDir(),"logs").listFiles((d,n)->n.endsWith(".txt"));
         if(fs==null||fs.length==0){Toast.makeText(this,"Нет записей",Toast.LENGTH_SHORT).show();return;}
-        Arrays.sort(fs,(a,b)->Long.compare(b.lastModified(),a.lastModified()));
+        Arrays.sort(fs,(x,y)->Long.compare(y.lastModified(),x.lastModified()));
         String[] names=new String[fs.length];for(int i=0;i<fs.length;i++)names[i]=fs[i].getName();
-        new android.app.AlertDialog.Builder(this).setTitle("Выбрать журнал").setItems(names,(d,i)->{
-            exportFile=fs[i];try{startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").putExtra(Intent.EXTRA_TITLE,exportFile.getName()),EXPORT);}
-            catch(Exception e){Toast.makeText(this,"Нет системного файлового менеджера",Toast.LENGTH_LONG).show();}
+        new android.app.AlertDialog.Builder(this).setTitle("Сохранить журнал в Download").setItems(names,(d,i)->{
+            exportFile=fs[i];
+            if(Build.VERSION.SDK_INT<=28 && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+                requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE},EXPORT);
+            }else saveDirect(exportFile);
         }).show();
     }
-    @Override protected void onActivityResult(int request,int result,Intent data){
-        super.onActivityResult(request,result,data);
-        if(request==EXPORT&&result==RESULT_OK&&data!=null&&data.getData()!=null&&exportFile!=null){
-            final File src=exportFile;final android.net.Uri uri=data.getData();
-            disk.execute(()->{try(InputStream in=new FileInputStream(src);OutputStream out=getContentResolver().openOutputStream(uri,"w")){
-                if(out==null)throw new IOException();byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)out.write(b,0,n);out.flush();
-                ui.post(()->Toast.makeText(this,"Журнал сохранён",Toast.LENGTH_LONG).show());
-            }catch(Exception e){ui.post(()->Toast.makeText(this,"Ошибка экспорта",Toast.LENGTH_LONG).show());}});
-        }
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(request,permissions,results);
+        if(request==EXPORT && exportFile!=null)saveDirect(exportFile);
     }
-    @Override protected void onStop(){if(busy)end("app_background");super.onStop();}
+    private void copyLog(File src,OutputStream out)throws IOException{
+        if(out==null)throw new IOException("No output stream");
+        try(InputStream in=new FileInputStream(src)){byte[] buffer=new byte[8192];int n;while((n=in.read(buffer))!=-1)out.write(buffer,0,n);out.flush();}
+    }
+    private String savePublic(File src)throws Exception{
+        if(Build.VERSION.SDK_INT>=29){
+            android.content.ContentValues v=new android.content.ContentValues();
+            v.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,src.getName());
+            v.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"text/plain");
+            v.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/CivicCAN");
+            v.put(android.provider.MediaStore.MediaColumns.IS_PENDING,1);
+            android.net.Uri uri=getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,v);
+            if(uri==null)throw new IOException("MediaStore unavailable");
+            try{
+                try(OutputStream out=getContentResolver().openOutputStream(uri,"w")){copyLog(src,out);}
+                v.clear();v.put(android.provider.MediaStore.MediaColumns.IS_PENDING,0);
+                if(getContentResolver().update(uri,v,null,null)<1)throw new IOException("Publish failed");
+                String name=src.getName();
+                try(android.database.Cursor c=getContentResolver().query(uri,new String[]{android.provider.MediaStore.MediaColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())name=c.getString(0);}catch(Exception ignored){}
+                return "Download/CivicCAN/"+name;
+            }catch(Exception e){try{getContentResolver().delete(uri,null,null);}catch(Exception ignored){}throw e;}
+        }
+        File dir=new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),"CivicCAN");
+        return copyToDir(src,dir);
+    }
+    private String copyToDir(File src,File dir)throws IOException{
+        if(dir==null)throw new IOException("Storage unavailable");
+        if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Cannot create folder");
+        File dst=new File(dir,src.getName());
+        for(int i=1;dst.exists();i++)dst=new File(dir,i+"-"+src.getName());
+        try(OutputStream out=new FileOutputStream(dst)){copyLog(src,out);}catch(IOException e){dst.delete();throw e;}
+        return dst.getAbsolutePath();
+    }
+    private void saveDirect(File src){
+        if(busy||src==null)return;busy=true;status="Сохранение TXT…";
+        disk.execute(()->{
+            String saved=null;String error="";
+            try{saved=savePublic(src);}catch(Exception e){error=e.getClass().getSimpleName();}
+            if(saved==null){
+                try{File[] dirs=getExternalMediaDirs();if(dirs!=null&&dirs.length>0&&dirs[0]!=null)saved=copyToDir(src,new File(dirs[0],"CivicCAN"));}
+                catch(Exception e){error+=" / "+e.getClass().getSimpleName();}
+            }
+            if(saved==null){
+                try{saved=copyToDir(src,getExternalFilesDir("CivicCAN"));}
+                catch(Exception e){error+=" / "+e.getClass().getSimpleName();}
+            }
+            final String result=saved,problem=error;
+            ui.post(()->{busy=false;if(isFinishing()||isDestroyed())return;
+                status=result==null?"Ошибка сохранения: "+problem:"TXT: "+result;
+                new android.app.AlertDialog.Builder(this).setTitle(result==null?"Не удалось экспортировать":"TXT сохранён")
+                    .setMessage(result==null?"Исходный журнал сохранён внутри приложения. "+problem:result+"\n\nОткрой обычный файловый менеджер и скопируй файл на флешку.")
+                    .setPositiveButton("OK",null).show();
+            });
+        });
+    }
+    @Override protected void onStop(){if(recording||(busy&&status.equals("Подготовка")))end("app_background");super.onStop();}
     @Override protected void onDestroy(){ui.removeCallbacks(tick);if(busy)end("destroy");ipc.shutdown();disk.execute(()->{drain();close();});disk.shutdown();super.onDestroy();}
 }
