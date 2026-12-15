@@ -750,13 +750,33 @@ public final class MainActivity extends Activity {
         }
         private void locked(Canvas c,String name,float x,float y){lock(c,x,y-8);l(c,name,x+17,y,20,muted,true);l(c,"COMING SOON",x+17,y+20,11,muted,false);}
         private String lapLabel(){return lapBest>0?fmt(lapBest,2)+" с":"—";}
+        // Illustrative tracing of the historic Zmeinka aerial photo (2021).
+        // Normalized artwork only: never used for GPS coordinates, timing or start/finish.
+        private void zmeinkaPreview(Canvas c,float x,float y,float w,float h){
+            float label=h>=100?22:14;float scale=Math.min((w-14)/260f,(h-label-8)/92f);
+            if(scale<=0)return;
+            c.save();c.translate(x+(w-260*scale)/2,y+(h-label-92*scale)/2);c.scale(scale,scale);
+            Path q=new Path();q.moveTo(13,40);
+            q.cubicTo(3,28,21,17,50,12);q.cubicTo(81,6,104,4,131,12);
+            q.cubicTo(153,18,162,28,182,30);q.cubicTo(202,32,214,21,229,24);
+            q.cubicTo(246,27,256,38,252,46);q.cubicTo(247,55,225,58,208,54);
+            q.cubicTo(188,49,171,44,154,41);q.cubicTo(139,38,134,30,119,27);
+            q.cubicTo(100,23,88,26,78,32);q.cubicTo(69,39,55,36,49,30);
+            q.cubicTo(36,26,27,32,31,40);q.cubicTo(36,51,65,56,95,58);
+            q.cubicTo(122,60,143,54,160,63);q.cubicTo(179,73,176,83,155,87);
+            q.cubicTo(128,91,101,83,77,78);q.cubicTo(47,73,24,61,13,40);q.close();
+            fill(night?0x35ff344c:0x25c91632);p.setStyle(Paint.Style.STROKE);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);p.setStrokeWidth(8);c.drawPath(q,p);
+            p.setColor(red);p.setStrokeWidth(2.8f);c.drawPath(q,p);p.setStyle(Paint.Style.FILL);c.restore();
+            mid(c,h>=100?"ЗМЕИНКА • СХЕМА / PREVIEW":"ЗМЕИНКА • PREVIEW",x+w/2,y+h-2,h>=100?12:9,muted,true);
+        }
         private void route(Canvas c,float x,float y,float w,float h){
             double[] lat=new double[300],lon=new double[300];int n=0;
             synchronized(circuitLock){
+                if(circuitStart==0||!circuitTrack.equals(recordedTrack)){if("Змеинка • Владивосток".equals(circuitTrack))zmeinkaPreview(c,x,y,w,h);else mid(c,"GPS • МАРШРУТ НЕ ЗАПИСАН",x+w/2,y+h/2,11,muted,true);return;}
                 int size=circuitPoints.length(),step=Math.max(1,(size+298)/299);
                 for(int i=0;i<size&&n<300;i+=step){JSONObject q=circuitPoints.optJSONObject(i);if(q==null||q.optDouble("accuracy_m",999)<0||q.optDouble("accuracy_m",999)>10)continue;double a=q.optDouble("lat",Double.NaN),b=q.optDouble("lon",Double.NaN);if(Double.isFinite(a)&&Double.isFinite(b)){lat[n]=a;lon[n]=b;n++;}}
             }
-            if(n<2){rule(c,x,y+h,x+w);mid(c,"GPS • МАРШРУТ НЕ ЗАПИСАН",x+w/2,y+h/2,11,muted,true);return;}
+            if(n<2){rule(c,x,y+h,x+w);mid(c,circuitActive?"GPS • ОЖИДАНИЕ ТОЧЕК":"GPS • НЕДОСТАТОЧНО ТОЧЕК",x+w/2,y+h/2,11,muted,true);return;}
             double a=lat[0],b=lat[0],d=lon[0],e=lon[0];for(int i=1;i<n;i++){a=Math.min(a,lat[i]);b=Math.max(b,lat[i]);d=Math.min(d,lon[i]);e=Math.max(e,lon[i]);}
             double k=Math.cos(Math.toRadians((a+b)/2)),dx=Math.max(1e-8,(e-d)*k),dy=Math.max(1e-8,b-a),scale=Math.min(w/dx,h/dy);
             float ox=x+(float)(w-dx*scale)/2,oy=y+(float)(h-dy*scale)/2,px=0,py=0;
@@ -823,8 +843,8 @@ public final class MainActivity extends Activity {
             float progress=rpmOk?Math.min(1,Math.max(0,smoothRpm/8000f)):0;
             for(int i=0;i<32;i++){
                 float xx=25+i*29.55f,nx=xx+27.1f,yy=trackY(xx),ny=trackY(nx);
-                int color=i>=28?(night?0xff681320:0xffe6a8b0):(night?0xff24272c:0xffd9dce1);
-                if((i+1)/32f<=progress)color=i>=28?red:ink;
+                int color=i>=28?red:(night?0xff24272c:0xffd9dce1);
+                if((i+1)/32f<=progress)color=i>=28?(night?0xffff8195:0xfff34b68):ink;
                 poly(c,color,xx,yy, nx,ny, nx,ny+42,xx,yy+42);
                 line(c,xx,yy,nx,ny,i>=28?red:muted,.9f);
             }
@@ -921,7 +941,7 @@ public final class MainActivity extends Activity {
             poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
             l(c,"HONDA PERFORMANCE",47,30,27,ink,true);l(c,"FK7   /   "+(page==1?"TRIP":page==2?"DIAGNOSTICS":page==4?"FUEL":page==5?"LOGS":page==6?"CIRCUIT":page==7?"TECHNICAL":page==8?"BOOST":"MODULES"),49,46,12,muted,true);
             text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
-            text(c,"1.7   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            text(c,"1.7.1   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
             }
             if(page==0){
                 if(cockpit==1)trackCockpit(c,rpmOk,speedOk,rev,vel);else classicCockpit(c,rpmOk,speedOk,rev,vel);
@@ -1072,7 +1092,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.7 Boost Trace");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.7.1 Boost Trace");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);startSpeedGps();});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -1313,7 +1333,7 @@ public final class MainActivity extends Activity {
         LinearLayout form=new LinearLayout(this);form.setOrientation(1);form.setPadding(dp(18),dp(8),dp(18),dp(8));
         JSONArray tracks=trackList();ArrayList<String> names=new ArrayList<>();for(int i=0;i<tracks.length();i++)names.add(tracks.optString(i));
         Spinner select=new Spinner(this);ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names);select.setAdapter(adapter);select.setSelection(Math.max(0,names.indexOf(circuitTrack)));select.setEnabled(!circuitActive);form.addView(select);
-        select.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(android.widget.AdapterView<?> a,View v,int i,long id){if(!circuitActive)circuitTrack=names.get(i);updateCircuitState();}public void onNothingSelected(android.widget.AdapterView<?> a){}});
+        select.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(android.widget.AdapterView<?> a,View v,int i,long id){if(!circuitActive)circuitTrack=names.get(i);updateCircuitState();dashboard.invalidate();}public void onNothingSelected(android.widget.AdapterView<?> a){}});
         Button add=btn("+ Другая трасса",()->{if(!circuitActive){circuitDialog.dismiss();addTrack();}});add.setEnabled(!circuitActive);form.addView(add);
         Button gate=btn("Настроить старт-финиш",()->{if(!circuitActive){circuitDialog.dismiss();editGate();}});gate.setEnabled(!circuitActive);form.addView(gate);
         circuitState=txt("",15,night?0xffeeeeee:0xff202020);form.addView(circuitState);
