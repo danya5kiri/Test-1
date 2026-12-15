@@ -55,7 +55,7 @@ public final class MainActivity extends Activity {
     private float gpsKmh=Float.NaN,gpsAccuracy=Float.NaN;
     private long gpsSpeedAt=0;
     private final String[] techNames={"Масло ДВС","Двигатель","CVT • HCF-2","Антифриз","Тормозная жидкость","Передние колодки","Задние колодки","Передние диски","Задние диски","Шины","АКБ","Свечи / фильтры"};
-    private final String[] techNotes={"Oil Life • ручное значение; сверять со штатной приборкой","Диагностика по состоянию, без фиксированного ресурса","Maintenance Minder 3; интервал по сервисной книжке","Maintenance Minder 5; интервал по сервисной книжке","Ориентир 3 года по руководству US Civic 2018; сверить рынок","Осмотр / толщина накладок, не расчёт износа","Осмотр / толщина накладок, не расчёт износа","Измерить толщину, сверить MIN TH","Измерить толщину, сверить MIN TH","Протектор, давление, возраст и повреждения","Проверка заряда и состояния; вольтаж не равен ресурсу","Maintenance Minder 4 / 2; сверить сервисную книжку"};
+    private final String[] techNotes={"Oil Life • сверять со штатной приборкой; не позднее 1 года после замены (JDM руководство)","Диагностика по состоянию, без фиксированного ресурса","Maintenance Minder 3; интервал по сервисной книжке","Maintenance Minder 5; интервал по сервисной книжке","Ориентир 3 года по руководству US Civic 2018; сверить рынок","Осмотр / толщина накладок, не расчёт износа","Осмотр / толщина накладок, не расчёт износа","Измерить толщину, сверить MIN TH","Измерить толщину, сверить MIN TH","Протектор, давление, возраст и повреждения","Проверка заряда и состояния; вольтаж не равен ресурсу","Maintenance Minder 4 / 2; сверить сервисную книжку"};
     private double currentOdoEstimate(){
         synchronized(fuelLock){
             double tracked=trackedKm()+Math.max(0,distanceKm-fuelCheckpoint);
@@ -65,8 +65,9 @@ public final class MainActivity extends Activity {
             return best+Math.max(0,tracked-at);
         }
     }
+    private JSONArray techHistory(){try{return new JSONArray(getPreferences(MODE_PRIVATE).getString("tech_history","[]"));}catch(Exception e){return new JSONArray();}}
     private double oilRemaining(){return getPreferences(MODE_PRIVATE).getFloat("tech_due_0",58031)-(currentOdoEstimate());}
-    private JSONObject technicalReport()throws JSONException{JSONObject j=new JSONObject();j.put("odometer_estimate_km",currentOdoEstimate());j.put("oil_life_remaining_estimate_km",Math.max(0,oilRemaining()));j.put("oil_source","manual 3300 km at 54731 km; estimate from logged distance");JSONArray rows=new JSONArray();for(int i=0;i<techNames.length;i++){JSONObject q=new JSONObject();q.put("name",techNames[i]);q.put("due_odo_km",getPreferences(MODE_PRIVATE).getFloat("tech_due_"+i,i==0?58031:-1));q.put("note",getPreferences(MODE_PRIVATE).getString("tech_note_"+i,""));rows.put(q);}j.put("entries",rows);return j;}
+    private JSONObject technicalReport()throws JSONException{JSONObject j=new JSONObject();j.put("odometer_estimate_km",currentOdoEstimate());j.put("oil_life_remaining_estimate_km",Math.max(0,oilRemaining()));j.put("oil_source","manual 3300 km at 54731 km; estimate from logged distance");JSONArray rows=new JSONArray();for(int i=0;i<techNames.length;i++){JSONObject q=new JSONObject();q.put("name",techNames[i]);q.put("due_odo_km",getPreferences(MODE_PRIVATE).getFloat("tech_due_"+i,i==0?58031:-1));q.put("note",getPreferences(MODE_PRIVATE).getString("tech_note_"+i,""));rows.put(q);}j.put("entries",rows);j.put("history",techHistory());return j;}
     private String oilLabel(){return fmt(Math.max(0,oilRemaining()),0)+" км";}
     private String techValue(int i){
         android.content.SharedPreferences pref=getPreferences(MODE_PRIVATE);
@@ -82,11 +83,16 @@ public final class MainActivity extends Activity {
         EditText due=new EditText(this);due.setSingleLine(true);due.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);due.setHint("Следующее ТО, одометр км");
         float existing=getPreferences(MODE_PRIVATE).getFloat("tech_due_"+i,i==0?58031:-1);if(existing>=0)due.setText(fmt(existing,0));form.addView(due);
         EditText note=new EditText(this);note.setHint("Дата / состояние / толщина / выполненные работы");note.setText(getPreferences(MODE_PRIVATE).getString("tech_note_"+i,""));form.addView(note);
-        dialog().setTitle(techNames[i]).setView(form).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w)->{
+        dialog().setTitle(techNames[i]).setView(form).setNegativeButton("Отмена",null).setNeutralButton("История",(d,w)->showTechHistory(i)).setPositiveButton("Сохранить",(d,w)->{
             try{String v=due.getText().toString().trim();float k=v.isEmpty()?-1:Float.parseFloat(v);if(!Float.isFinite(k)||k>2000000||k< -1)throw new Exception();
-                getPreferences(MODE_PRIVATE).edit().putFloat("tech_due_"+i,k).putString("tech_note_"+i,note.getText().toString().trim()).apply();dashboard.invalidate();
+                String memo=note.getText().toString().trim();JSONArray history=techHistory();if(history.length()>=3000)throw new IOException("История заполнена");JSONObject q=new JSONObject();q.put("component",i);q.put("date",new SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.US).format(new Date()));q.put("odometer_estimate_km",currentOdoEstimate());q.put("next_service_odo_km",k);q.put("note",memo);history.put(q);if(!getPreferences(MODE_PRIVATE).edit().putFloat("tech_due_"+i,k).putString("tech_note_"+i,memo).putString("tech_history",history.toString()).commit())throw new IOException("storage");dashboard.invalidate();
             }catch(Exception e){Toast.makeText(this,"Проверьте пробег",Toast.LENGTH_SHORT).show();}
         }).show();
+    }
+    private void showTechHistory(int i){
+        JSONArray a=techHistory();StringBuilder b=new StringBuilder();int count=0;
+        for(int n=a.length()-1;n>=0&&count<30;n--){JSONObject q=a.optJSONObject(n);if(q==null||q.optInt("component",-1)!=i)continue;count++;b.append(q.optString("date")).append(" • ").append(fmt(q.optDouble("odometer_estimate_km",0),0)).append(" км (оценка)\n").append(q.optString("note")).append("\n\n");}
+        ScrollView sc=new ScrollView(this);sc.addView(txt(count==0?"Нет записей":b.toString(),15,night?0xffeeeeee:0xff222222));dialog().setTitle(techNames[i]+" • история").setView(sc).setPositiveButton("OK",null).show();
     }
     private void editTechOdo(){
         EditText t=new EditText(this);t.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);t.setText(fmt(currentOdoEstimate(),0));
