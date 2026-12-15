@@ -44,6 +44,8 @@ public final class MainActivity extends Activity {
     private int androidMv=-1;
     private Button menu, theme;
     private LinearLayout root;
+    private final TreeMap<String,Signal> signals=new TreeMap<>();
+    private static final String[] PACKAGES={"com.syu.canbus","com.syu.ms","com.syu.carinfo"};
     private final AtomicLong frames=new AtomicLong();
     private long written;
     private File currentFile, exportFile;
@@ -94,7 +96,7 @@ public final class MainActivity extends Activity {
     private void immersive(){getWindow().getDecorView().setSystemUiVisibility(5894);}
     @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)immersive();}
     private void showMenu(){
-        String[] items={"Начать запись","Стоп записи","Сохранить TXT","Статистика поездки","Отметка в журнале","Выйти"};
+        String[] items={"Начать запись","Стоп записи","Сохранить TXT","Статистика поездки","Отметка в журнале","CAN Intelligence","Эталон с приборки","Экспорт APK TEYES","Выйти"};
         dialog().setTitle("Журналы • только на стоянке")
           .setMessage(status+"\nСобытий: "+events.get()+" | Пакетов: "+frames.get()+" | Потерь: "+drops.get())
           .setPositiveButton("Закрыть",null)
@@ -104,7 +106,10 @@ public final class MainActivity extends Activity {
               if(i==2){if(!busy)export();else Toast.makeText(this,"Сначала остановите запись",Toast.LENGTH_SHORT).show();}
               if(i==3)showStats();
               if(i==4&&recording)mark();
-              if(i==5)finish();
+              if(i==5)showSignals();
+              if(i==6)reference();
+              if(i==7)exportSystem();
+              if(i==8)finish();
           }).show()).show();
     }
     private void showStats(){
@@ -122,6 +127,102 @@ public final class MainActivity extends Activity {
             androidMv=i==null?-1:i.getIntExtra(BatteryManager.EXTRA_VOLTAGE,-1);
             JSONObject j=row("android_battery");j.put("millivolts",androidMv);j.put("vehicle_voltage_verified",false);enqueue(j);
         }catch(Exception e){androidMv=-1;note("android_battery_error",e.getClass().getSimpleName());}
+    }
+    // Bounded online statistics; all inputs are previously received frames.
+    private static final class Corr {
+        long n; double mx,my,xx,yy,xy;
+        void add(double x,double y){n++;double dx=x-mx,dy=y-my;mx+=dx/n;my+=dy/n;xx+=dx*(x-mx);yy+=dy*(y-my);xy+=dx*(y-my);}
+        double r(){return n>=20&&xx>0&&yy>0?Math.max(-1,Math.min(1,xy/Math.sqrt(xx*yy))):Double.NaN;}
+    }
+    private static final class Signal {
+        long n,changes;long min=Long.MAX_VALUE,max=Long.MIN_VALUE,last;
+        final Corr rpm=new Corr(),speed=new Corr();
+        void add(long v,int r,int sp){if(n>0&&last!=v)changes++;n++;min=Math.min(min,v);max=Math.max(max,v);last=v;if(r>=0)rpm.add(v,r);if(sp>=0)speed.add(v,sp);}
+        double rank(){double a=rpm.r(),b=speed.r();return Math.max(Double.isNaN(a)?0:Math.abs(a),Double.isNaN(b)?0:Math.abs(b));}
+    }
+    private void candidate(String key,long val,int r,int sp){
+        Signal x=signals.get(key);if(x==null){if(signals.size()>=2048)return;x=new Signal();signals.put(key,x);}x.add(val,r,sp);
+    }
+    private void observeFrame(int len){
+        long now=SystemClock.elapsedRealtime();
+        int r=lastRpmTime>0&&now-lastRpmTime<1000?rpmEstimate:-1;
+        int sp=lastSpeedTime>0&&now-lastSpeedTime<1000?speedEstimate:-1;
+        int type=stream.get(1),sub=stream.get(3);
+        // Known 0x7D channels have a fixed subtype. Other frames can contain
+        // varying first payload bytes, so group by type and length only.
+        String prefix=Integer.toHexString(type)+"/"+len+(type==125?"/"+sub:"");
+        for(int i=0;i<Math.min(len,32);i++){
+            int a=stream.get(3+i);
+            candidate(prefix+"/b"+i,a,r,sp);
+            if(i+1<len){int b=stream.get(4+i);candidate(prefix+"/u16le"+i,a+256L*b,r,sp);candidate(prefix+"/u16be"+i,256L*a+b,r,sp);}
+            if(i+3<len){long b=stream.get(4+i),c=stream.get(5+i),d=stream.get(6+i);candidate(prefix+"/u32le"+i,a+256L*b+65536L*c+16777216L*d,r,sp);candidate(prefix+"/u32be"+i,16777216L*a+65536L*b+256L*c+d,r,sp);}
+        }
+    }
+    private String corrText(double v){return Double.isNaN(v)?"—":String.format(Locale.US,"%.2f",v);}
+    private JSONObject signalReport()throws JSONException{
+        JSONObject j=row("signal_analysis");JSONArray a=new JSONArray();
+        synchronized(parseLock){for(Map.Entry<String,Signal> e:signals.entrySet()){
+            Signal x=e.getValue();JSONObject q=new JSONObject();q.put("key",e.getKey());q.put("samples",x.n);q.put("changes",x.changes);q.put("min",x.min);q.put("max",x.max);q.put("last",x.last);
+            double rr=x.rpm.r(),ss=x.speed.r();q.put("rpm_r",Double.isNaN(rr)?JSONObject.NULL:rr);q.put("speed_r",Double.isNaN(ss)?JSONObject.NULL:ss);q.put("rpm_pairs",x.rpm.n);q.put("speed_pairs",x.speed.n);a.put(q);
+        }}j.put("fields",a);j.put("meaning","unverified candidates; correlation is not identity");return j;
+    }
+    private void showSignals(){
+        StringBuilder b=new StringBuilder("Пассивный анализ 1019 • байты, 16/32 бит LE/BE.\nКорреляция не доказывает назначение сигнала.\n\n");
+        synchronized(parseLock){
+            ArrayList<Map.Entry<String,Signal>> a=new ArrayList<>(signals.entrySet());a.removeIf(e->e.getValue().changes==0||e.getValue().n<5);
+            a.sort((x,y)->Double.compare(y.getValue().rank(),x.getValue().rank()));
+            b.append("Изменяемых полей: ").append(a.size()).append(" / ").append(signals.size()).append("\n\n");
+            for(int i=0;i<Math.min(25,a.size());i++){Map.Entry<String,Signal> e=a.get(i);Signal x=e.getValue();b.append(e.getKey()).append("  ").append(x.min).append("…").append(x.max).append("  n=").append(x.n).append("\nRPM r=").append(corrText(x.rpm.r())).append(" | SPEED r=").append(corrText(x.speed.r())).append("\n\n");}
+        }
+        b.append("Полная таблица записывается в TXT при остановке. Новые поля не подключаются к дашборду автоматически.");
+        ScrollView sc=new ScrollView(this);TextView t=txt(b.toString(),14,night?0xffe6eef7:0xff102034);sc.addView(t);
+        dialog().setTitle("CAN Intelligence").setView(sc).setPositiveButton("OK",null).show();
+    }
+    private void reference(){
+        if(!recording){Toast.makeText(this,"Сначала начните запись",Toast.LENGTH_SHORT).show();return;}
+        String[] labels={"Пробег общий (км)","Запас хода (км)","Топливо (%)","Топливо (л)","Средний расход (л/100 км)","Мгновенный расход (л/100 км)","Напряжение (В)","Температура ОЖ (°C)","Наддув (bar)","Наддув (kPa)","Положение селектора (P/R/N/D/S)"};
+        dialog().setTitle("Эталон TEYES / Honda • на стоянке").setItems(labels,(d,i)->{
+            EditText input=new EditText(this);input.setSingleLine(true);input.setHint("Значение со штатного экрана");
+            dialog().setTitle(labels[i]).setView(input).setNegativeButton("Отмена",null).setPositiveButton("Записать",(x,y)->{
+                if(!recording)return;String v=input.getText().toString().trim();if(v.isEmpty()||v.length()>32)return;
+                JSONObject j=row("reference");try{j.put("parameter",labels[i]);j.put("observed",v);j.put("manual",true);enqueue(j);}catch(JSONException ignored){}
+            }).show();
+        }).show();
+    }
+    private void exportSystem(){
+        if(busy||recording){Toast.makeText(this,"Остановите запись перед экспортом",Toast.LENGTH_SHORT).show();return;}
+        dialog().setTitle("Экспорт APK TEYES").setMessage("Только читаемые установочные APK трёх указанных пакетов. Без настроек, аккаунтов и данных приложений. Файл сохраняется локально в Download/CivicCAN. Ничего не устанавливается и не отправляется автоматически.").setNegativeButton("Отмена",null).setPositiveButton("Экспорт",(d,w)->{
+            if(busy)return;busy=true;status="Копирование APK…";
+            disk.execute(()->{
+                File zip=null;String result=null;StringBuilder report=new StringBuilder();long total=0;int count=0;
+                try{
+                    zip=File.createTempFile("TEYES-system-",".zip",getCacheDir());
+                    try(java.util.zip.ZipOutputStream out=new java.util.zip.ZipOutputStream(new BufferedOutputStream(new FileOutputStream(zip)))){
+                        for(String pkg:PACKAGES){
+                            try{
+                                android.content.pm.ApplicationInfo ai=getPackageManager().getApplicationInfo(pkg,0);
+                                ArrayList<String> paths=new ArrayList<>();paths.add(ai.sourceDir);if(ai.splitSourceDirs!=null)Collections.addAll(paths,ai.splitSourceDirs);
+                                int i=0;
+                                for(String path:paths){
+                                    if(path==null)continue;File f=new File(path);long size=f.length();
+                                    if(!f.isFile()||!f.canRead()||size<=0||size>256L*1024*1024-total){report.append(pkg).append(": недоступен или лимит\n");continue;}
+                                    try(InputStream in=new FileInputStream(f)){
+                                        out.putNextEntry(new java.util.zip.ZipEntry(pkg+"/"+(i++)+".apk"));
+                                        byte[] buf=new byte[32768];int n;long copied=0;while((n=in.read(buf))!=-1){if(copied+n>size||total+n>256L*1024*1024)throw new IOException("size changed");out.write(buf,0,n);copied+=n;total+=n;}out.closeEntry();count++;
+                                        report.append(pkg).append(": ").append(copied).append(" bytes\n");
+                                    }
+                                }
+                            }catch(android.content.pm.PackageManager.NameNotFoundException e){report.append(pkg).append(": не найден\n");}
+                        }
+                        out.putNextEntry(new java.util.zip.ZipEntry("report.txt"));out.write(report.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();
+                    }
+                    if(count==0)throw new IOException("Нет читаемых APK");
+                    try{result=savePublic(zip);}catch(Exception e){result=copyToDir(zip,getExternalFilesDir("CivicCAN"));}
+                }catch(Exception e){report.append("Ошибка: ").append(e.getMessage());}finally{if(zip!=null)zip.delete();}
+                final String path=result,details=report.toString();
+                ui.post(()->{busy=false;status=path==null?"Экспорт APK не выполнен":"ZIP: "+path;if(!isFinishing()&&!isDestroyed())dialog().setTitle(path==null?"Не удалось экспортировать":"APK скопированы").setMessage((path==null?"":path+"\n\n")+details).setPositiveButton("OK",null).show();});
+            });
+        }).show();
     }
     // Render only: this view has no vehicle IPC or touch controls.
     private final class Dashboard extends View {
@@ -162,7 +263,7 @@ public final class MainActivity extends Activity {
             line(c,20,50,980,50,night?0xff245d84:0xffb5ccde,2);
             textAt(c,"//",25,30,25,0xffff4358,true,Paint.Align.LEFT);
             textAt(c,"HONDA CIVIC FK7",58,32,28,white,true,Paint.Align.LEFT);
-            textAt(c,"PERFORMANCE  /  v0.8",58,44,10,muted,false,Paint.Align.LEFT);
+            textAt(c,"PERFORMANCE  /  v0.9",58,44,10,muted,false,Paint.Align.LEFT);
             textAt(c,"RAISE  /  READ ONLY",975,29,14,muted,true,Paint.Align.RIGHT);
             for(int i=0;i<8;i++){int color=night?0xff263648:0xffd1dde7;if(rpmOk&&rev>=(i+1)*1000)color=i<5?blue:(i==5?0xffffc35a:0xffff4d62);dot(c,414+i*24,24,6,color);}
             // Main combined speed / RPM dial. Scale is illustrative, not a shift recommendation.
@@ -202,14 +303,14 @@ public final class MainActivity extends Activity {
     private String version(String p){try{return getPackageManager().getPackageInfo(p,0).versionName;}catch(Exception e){return "unavailable";}}
     private void begin(){
         if(busy||recording)return;busy=true;status="Подготовка";int g=generation.incrementAndGet();
-        events.set(0);drops.set(0);frames.set(0);live.clear();synchronized(parseLock){stream.clear();rpmEstimate=-1;lastRpmTime=0;speedEstimate=-1;maxSpeed=-1;lastSpeedTime=0;distanceKm=0;observedSeconds=0;lastSpeedExact=-1;shownMaxRpm=-1;}smoothRpm=-1;nextBatterySample=0;androidMv=-1;storageFailed=false;started=SystemClock.elapsedRealtime();
+        events.set(0);drops.set(0);frames.set(0);live.clear();synchronized(parseLock){stream.clear();signals.clear();rpmEstimate=-1;lastRpmTime=0;speedEstimate=-1;maxSpeed=-1;lastSpeedTime=0;distanceKm=0;observedSeconds=0;lastSpeedExact=-1;shownMaxRpm=-1;}smoothRpm=-1;nextBatterySample=0;androidMv=-1;storageFailed=false;started=SystemClock.elapsedRealtime();
         disk.execute(()->{
             try{
                 pending.clear();File dir=new File(getFilesDir(),"logs");if(!dir.exists()&&!dir.mkdirs())throw new IOException("mkdir");
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 0.8");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 0.9");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7");write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -286,6 +387,7 @@ public final class MainActivity extends Activity {
                         long value=(long)stream.get(4)+256L*stream.get(5)+65536L*stream.get(6)+16777216L*stream.get(7);
                         if(value<=30000){long now=SystemClock.elapsedRealtime();double exact=value/100.0;long dt=now-lastSpeedTime;if(lastSpeedExact>=0&&dt>0&&dt<=2000){distanceKm+=(lastSpeedExact+exact)*0.5*dt/3600000.0;observedSeconds+=dt/1000.0;}lastSpeedExact=exact;speedEstimate=(int)Math.round(exact);maxSpeed=Math.max(maxSpeed,speedEstimate);lastSpeedTime=now;}
                     }
+                    observeFrame(len);
                     stream.subList(0,total).clear();
                 }
             }
@@ -326,6 +428,7 @@ public final class MainActivity extends Activity {
     }
     private void close(){
         if(writer==null)return;
+        try{write(signalReport().toString());}catch(Exception ignored){}
         try{JSONObject j=row("summary");j.put("events",events.get());j.put("frames_checked",frames.get());synchronized(parseLock){j.put("distance_km_estimate",distanceKm);j.put("speed_observed_seconds",observedSeconds);j.put("max_speed_estimate",maxSpeed);j.put("max_rpm_estimate",shownMaxRpm);}j.put("dropped",drops.get());j.put("storage_error",storageFailed);write(j.toString());}catch(Exception ignored){}
         try{writer.close();}catch(Exception ignored){}writer=null;
     }
@@ -366,7 +469,7 @@ public final class MainActivity extends Activity {
         if(Build.VERSION.SDK_INT>=29){
             android.content.ContentValues v=new android.content.ContentValues();
             v.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,src.getName());
-            v.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"text/plain");
+            v.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,src.getName().endsWith(".zip")?"application/zip":"text/plain");
             v.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/CivicCAN");
             v.put(android.provider.MediaStore.MediaColumns.IS_PENDING,1);
             android.net.Uri uri=getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,v);
