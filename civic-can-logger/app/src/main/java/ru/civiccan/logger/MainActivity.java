@@ -635,8 +635,9 @@ public final class MainActivity extends Activity {
     private void checkpointFuel(boolean sync){
         synchronized(fuelLock){
             double km=distanceKm,delta=Math.max(0,km-fuelCheckpoint);
-            if(delta<=0)return;
             android.content.SharedPreferences.Editor ed=getPreferences(MODE_PRIVATE).edit().putLong("fuel_tracked_bits",Double.doubleToLongBits(trackedKm()+delta));
+            String avg=consumption(101,106);try{float rate=Float.parseFloat(avg);if(rate>0&&rate<=100)ed.putFloat("fuel_last_teyes_rate",rate);}catch(Exception ignored){}
+            if(delta<=0&&!recording)return;
             if(sync){if(!ed.commit())return;}else ed.apply();
             fuelCheckpoint=km;
         }
@@ -674,7 +675,7 @@ public final class MainActivity extends Activity {
             if(a.length()>0){
                 JSONObject x=a.getJSONObject(a.length()-1);double km=Math.max(0,trackedKm()-x.getDouble("tracked_km"));
                 double rate=lastMeasuredRate(a);String source="last_full_to_full";
-                if(rate<=0){try{rate=Double.parseDouble(consumption(101,106));source="TEYES_average";}catch(Exception e){rate=-1;}}
+                if(rate<=0){rate=getPreferences(MODE_PRIVATE).getFloat("fuel_last_teyes_rate",-1);source="last_available_TEYES_average";}
                 j.put("distance_since_last_fill_logged_km",km);
                 if(rate>0){j.put("estimated_fuel_used_since_last_fill_liters",km*rate/100);j.put("estimate_rate",rate);j.put("estimate_source",source);}
                 else j.put("estimated_fuel_used_since_last_fill_liters",JSONObject.NULL);
@@ -699,7 +700,7 @@ public final class MainActivity extends Activity {
             else b.append("Факт расхода появится после двух полных баков\n");
             b.append("\nИстория (последние 15):\n");
             for(int i=a.length()-1;i>=Math.max(0,a.length()-15);i--){JSONObject x=a.getJSONObject(i);b.append(x.getString("date")).append(" | ").append(fmt(x.getDouble("liters"),2)).append(" л | ").append(fmt(x.getDouble("odometer_km"),1)).append(" км").append(x.getBoolean("full")?" | полный":" | частичная").append("\n");}
-            b.append("\nПробег по CAN — только за время записи. При заправке сверяйте одометр.\n");
+            b.append("\nПробег по CAN — только за время записи. При заправке сверяйте одометр. Оценка топлива основана на последней известной средней норме, не на датчике бака.\n");
             ScrollView sc=new ScrollView(this);sc.addView(txt(b.toString(),15,night?0xffe6eef7:0xff102034));
             dialog().setTitle("Заправка • учёт топлива").setView(sc).setNegativeButton("Закрыть",null).setNeutralButton("Экспорт истории",(d,w)->exportFuel()).setPositiveButton("+ Заправка",(d,w)->addFuel()).show();
         }catch(Exception e){Toast.makeText(this,"Не удалось прочитать историю заправок",Toast.LENGTH_LONG).show();}
