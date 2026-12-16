@@ -21,6 +21,8 @@ public final class MainActivity extends Activity {
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ExecutorService ipc=Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService disk=Executors.newSingleThreadScheduledExecutor();
+    private final ExecutorService snapshotDisk=Executors.newSingleThreadExecutor();
+    private volatile boolean snapshotBusy=false, shareBusy=false;
     private final ArrayBlockingQueue<String> pending=new ArrayBlockingQueue<>(2048);
     private final ConcurrentSkipListMap<Integer,String> live=new ConcurrentSkipListMap<>();
     private final AtomicLong events=new AtomicLong(), drops=new AtomicLong();
@@ -528,7 +530,7 @@ public final class MainActivity extends Activity {
         dashboard=new Dashboard();root.addView(dashboard,new LinearLayout.LayoutParams(-1,0,1));
         state=txt("Готов к записи",12,0xffa8bacd);
         LinearLayout nav=new LinearLayout(this);navBar=nav;
-        start=btn("Начать запись",this::begin);stop=btn("STOP",()->{if(recording)end("manual");else if(!busy)chooseBundle();});marker=btn("Отметка",this::mark);save=btn("Сохранить TXT",this::export);
+        start=btn("Начать запись",this::begin);stop=btn("STOP",()->{if(recording)snapshotLogs();else if(!busy)chooseBundle();});marker=btn("Отметка",this::mark);save=btn("Сохранить TXT",this::export);
         menu=btn("MODULES",()->{if(page==3)showMenu();else selectPage(3);});
         update=btn("UPDATE",this::requestUpdate);
         technical=btn("TECHNICAL",()->selectPage(7));trackNav=btn("TRACK",()->selectPage(6));
@@ -590,13 +592,13 @@ public final class MainActivity extends Activity {
     private void immersive(){getWindow().getDecorView().setSystemUiVisibility(5894);}
     @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)immersive();}
     private void showMenu(){
-        String[] items={"Начать запись","Стоп записи","Сохранить TXT","Статистика поездки","Отметка в журнале","CAN Intelligence","Эталон с приборки","Экспорт APK TEYES","BOOST Finder","Отправить ZIP на почту","Выйти","Research Lab • live UART"};
+        String[] items={"Начать запись","STOP — сохранить ZIP","Сохранить TXT","Статистика поездки","Отметка в журнале","CAN Intelligence","Эталон с приборки","Экспорт APK TEYES","BOOST Finder","Отправить ZIP на почту","Выйти","Research Lab • live UART"};
         dialog().setTitle("Журналы • только на стоянке")
           .setMessage(status+"\nСобытий: "+events.get()+" | Пакетов: "+frames.get()+" | Потерь: "+drops.get())
           .setPositiveButton("Закрыть",null)
           .setNeutralButton("Действия",(d,w)->dialog().setTitle("Действия").setItems(items,(q,i)->{
               if(i==0){if(!busy)begin();else Toast.makeText(this,"Запись уже идёт или завершается",Toast.LENGTH_SHORT).show();}
-              if(i==1&&recording)end("manual");
+              if(i==1&&recording)snapshotLogs();
               if(i==2){if(!busy)export();else Toast.makeText(this,"Сначала остановите запись",Toast.LENGTH_SHORT).show();}
               if(i==3)showStats();
               if(i==4&&recording)mark();
@@ -605,7 +607,7 @@ public final class MainActivity extends Activity {
               if(i==7)exportSystem();
               if(i==8){try{JSONObject report=boostReport();dialog().setTitle("BOOST Finder • не подтверждено").setMessage("Полей: "+report.getInt("scanned_fields")+" | Кандидатов: "+report.getInt("ranked_fields")+" | Участков роста RPM: "+report.getLong("moving_rpm_rise_samples")+"\nОтчёт сохраняется автоматически при остановке.").setPositiveButton("OK",null).show();}catch(Exception ignored){}}
               if(i==9)chooseBundle();
-              if(i==10)finish();
+              if(i==10){if(recording)end("explicit_exit");finish();}
                if(i==11)showResearch();
           }).show()).show();
     }
@@ -1281,7 +1283,7 @@ public final class MainActivity extends Activity {
             poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
             l(c,page==3?"MODULES":page==6?"TRACK":page==7?"TECHNICAL":"FK7 / TELEMETRY",47,30,24,ink,true);l(c,"FK7   /   "+(page==1?"TRIP":page==2?"DIAGNOSTICS":page==4?"FUEL":page==5?"LOGS":page==6?"TRACK":page==7?"TECHNICAL":page==8?"BOOST":page==9?"OEM CHANNELS":page==10?"DEEP TELEMETRY":"MODULES"),49,46,12,muted,true);
             text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
-            text(c,"1.8.3   /   AUTO RESEARCH",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            text(c,"1.8.4   /   AUTO RESEARCH",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
             }
             if(page==0){
                 typeR(c,rpmOk,speedOk,rev,vel);
@@ -1427,8 +1429,8 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.8.3 Auto Research");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
-                ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);startSpeedGps();});
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.8.4 Auto Research");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
+                ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;startRecordingGuard();bind(g);if(foreground)startSpeedGps();});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
     }
@@ -1532,7 +1534,7 @@ public final class MainActivity extends Activity {
     private void end(String reason){
         if(!busy&&!recording)return;
         if(!recording&&status.startsWith("Остановка"))return;
-        carInfoUntil=0;finishBoostTest("session_stopped");cancelDrag();stopCircuit();stopSpeedGps();recording=false;generation.incrementAndGet();status="Остановка…";note("end",reason);
+        carInfoUntil=0;stopRecordingGuard();finishBoostTest("session_stopped");cancelDrag();stopCircuit();stopSpeedGps();recording=false;generation.incrementAndGet();status="Остановка…";note("end",reason);
         ServiceConnection old=connection;boolean wasBound=bound;connection=null;bound=false;
         ipc.execute(()->{unsubscribe();ui.post(()->{
             if(wasBound&&old!=null)try{unbindService(old);}catch(Exception ignored){}
@@ -1567,7 +1569,7 @@ public final class MainActivity extends Activity {
             try{createBundle(currentFile);}catch(Exception e){android.util.Log.w("HondaPerformance","ZIP creation failed",e);}
         }
     }
-    private void createBundle(File log)throws Exception{
+    private synchronized void createBundle(File log)throws Exception{
         File dir=new File(getFilesDir(),"bundles");if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("mkdir");
         String name=log.getName().replace("Civic-CAN-","Honda-Performance-").replace(".txt",".zip");
         File zip=new File(dir,name),tmp=new File(dir,name+".tmp");
@@ -1594,8 +1596,63 @@ public final class MainActivity extends Activity {
         File[] old=dir.listFiles((d,n)->n.endsWith(".zip"));
         if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-10;i++)if(!old[i].equals(zip))old[i].delete();}
     }
+    // STOP exports a cumulative, point-in-time prefix; the live subscription and writer stay active.
+    private void snapshotLogs(){
+        if(!recording||snapshotBusy||shareBusy||updatePending||updateChecking)return;
+        snapshotBusy=true;note("marker","STOP_EXPORT_REQUEST");
+        disk.execute(()->{
+            try{
+                drain();
+                if(writer==null||currentFile==null||!recording)throw new IOException("recording unavailable");
+                writer.flush();final File src=currentFile;final long size=src.length();final long cut=SystemClock.elapsedRealtime()-started;
+                final long eventsAtCut=events.get(),dropsAtCut=drops.get(),framesAtCut=frames.get();
+                final File snap=new File(getCacheDir(),src.getName().replace(".txt","-STOP-"+new SimpleDateFormat("HHmmss-SSS",Locale.US).format(new Date())+".txt"));
+                snapshotDisk.execute(()->{
+                    File bundle=null;String error=null;
+                    try{
+                        try(InputStream in=new FileInputStream(src);OutputStream out=new BufferedOutputStream(new FileOutputStream(snap))){
+                            byte[] b=new byte[32768];long left=size;
+                            while(left>0){int n=in.read(b,0,(int)Math.min(left,b.length));if(n<0)throw new EOFException("snapshot prefix");out.write(b,0,n);left-=n;}
+                            JSONObject mark=row("export_snapshot");mark.put("elapsed_ms",cut);mark.put("raw_prefix_bytes",size);mark.put("events_observed_at_capture",eventsAtCut);mark.put("frames_observed_at_capture",framesAtCut);mark.put("queue_drops_at_capture",dropsAtCut);mark.put("note","Cumulative raw prefix at STOP. Derived reports may include later live observations. Recording remains active.");
+                            out.write((mark.toString()+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        }
+                        createBundle(snap);
+                        bundle=new File(new File(getFilesDir(),"bundles"),snap.getName().replace("Civic-CAN-","Honda-Performance-").replace(".txt",".zip"));
+                        if(!bundle.isFile())throw new IOException("ZIP missing");
+                    }catch(Exception e){error=e.getClass().getSimpleName()+": "+e.getMessage();bundle=null;}
+                    finally{snap.delete();}
+                    final File result=bundle;final String problem=error;
+                    ui.post(()->{snapshotBusy=false;if(isFinishing()||isDestroyed())return;if(result!=null){if(foreground)offerBundle(result);else Toast.makeText(this,"ZIP сохранён; CAN продолжает работу",Toast.LENGTH_LONG).show();}else if(foreground)dialog().setTitle("Ошибка ZIP").setMessage(problem+"\nИсходный журнал не удалён.").setPositiveButton("OK",null).show();});
+                });
+            }catch(Exception e){ui.post(()->{snapshotBusy=false;if(foreground&&!isFinishing()&&!isDestroyed())Toast.makeText(this,"ZIP: "+e.getClass().getSimpleName(),Toast.LENGTH_LONG).show();});}
+        });
+    }
+    private void startRecordingGuard(){
+        try{
+            Intent i=new Intent(this,RecordingGuard.class);
+            if(Build.VERSION.SDK_INT>=26)startForegroundService(i);else startService(i);
+        }catch(Exception e){note("service","foreground_guard_unavailable: "+e.getClass().getSimpleName());}
+    }
+    private void stopRecordingGuard(){try{stopService(new Intent(this,RecordingGuard.class));}catch(Exception ignored){}}
+    public static final class RecordingGuard extends android.app.Service{
+        @Override public int onStartCommand(Intent intent,int flags,int startId){
+            try{
+                String ch="honda_can_recording";
+                android.app.NotificationManager nm=(android.app.NotificationManager)getSystemService(NOTIFICATION_SERVICE);
+                if(Build.VERSION.SDK_INT>=26)nm.createNotificationChannel(new android.app.NotificationChannel(ch,"Honda CAN recording",android.app.NotificationManager.IMPORTANCE_LOW));
+                Intent launch=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                android.app.PendingIntent pi=android.app.PendingIntent.getActivity(this,0,launch,android.app.PendingIntent.FLAG_UPDATE_CURRENT|android.app.PendingIntent.FLAG_IMMUTABLE);
+                android.app.Notification.Builder nb=Build.VERSION.SDK_INT>=26?new android.app.Notification.Builder(this,ch):new android.app.Notification.Builder(this);
+                nb.setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("Honda Research Lab").setContentText("CAN logging active • STOP saves ZIP").setOngoing(true).setContentIntent(pi);
+                startForeground(184,nb.build());
+            }catch(Exception e){android.util.Log.w("HondaPerformance","Recording guard unavailable",e);stopSelf();}
+            return START_NOT_STICKY;
+        }
+        @Override public IBinder onBind(Intent i){return null;}
+        @Override public void onTaskRemoved(Intent i){stopSelf();super.onTaskRemoved(i);}
+    }
     private void offerBundle(File zip){
-        dialog().setTitle("Пакет логов готов").setMessage(zip.getName()+"\nCAN + BOOST + BOOST TESTS + TEMP + TELEMETRY + FUEL + TECH (+ GPS при запуске), одно вложение.\n"+(latestBundlePath==null?"Сохранён внутри приложения.":latestBundlePath)+"\nДля отправки выберите почтовое приложение.").setNegativeButton("Сохранить на устройстве",(d,w)->keepBundle(zip)).setPositiveButton("Отправить на почту",(d,w)->emailAddress(zip)).show();
+        dialog().setTitle("Пакет логов готов").setMessage(zip.getName()+"\nCAN + BOOST + BOOST TESTS + TEMP + TELEMETRY + FUEL + TECH (+ GPS при запуске), одно вложение.\n"+(recording?"Запись и приборы продолжают работу. ZIP — снимок с начала текущей сессии.\n":"")+""+(latestBundlePath==null?"Сохранён внутри приложения.":latestBundlePath)+"\nДля отправки выберите почтовое приложение.").setNegativeButton("Сохранить на устройстве",(d,w)->keepBundle(zip)).setPositiveButton("Отправить на почту",(d,w)->emailAddress(zip)).show();
     }
     private void keepBundle(File zip){
         if(latestBundlePath!=null&&zip.equals(latestBundle)){Toast.makeText(this,"Сохранено: "+latestBundlePath,Toast.LENGTH_LONG).show();return;}
@@ -1605,7 +1662,7 @@ public final class MainActivity extends Activity {
         });
     }
     private void chooseBundle(){
-        if(busy||recording){Toast.makeText(this,"Сначала остановите запись",Toast.LENGTH_SHORT).show();return;}
+        if(snapshotBusy||shareBusy||(!recording&&busy)){Toast.makeText(this,"Сохранение в процессе",Toast.LENGTH_SHORT).show();return;}
         File[] list=new File(getFilesDir(),"bundles").listFiles((d,n)->n.endsWith(".zip"));
         if(list==null||list.length==0){Toast.makeText(this,"Нет сохранённых ZIP",Toast.LENGTH_SHORT).show();return;}
         Arrays.sort(list,(x,y)->Long.compare(y.lastModified(),x.lastModified()));
@@ -1613,7 +1670,7 @@ public final class MainActivity extends Activity {
         dialog().setTitle("Выбрать пакет логов").setItems(names,(d,i)->offerBundle(list[i])).show();
     }
     private void emailAddress(File zip){
-        if(busy||recording||!zip.isFile())return;
+        if(snapshotBusy||shareBusy||(!recording&&busy)||!zip.isFile())return;
         EditText address=new EditText(this);address.setSingleLine(true);address.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         address.setHint("Адрес получателя");address.setText(getPreferences(MODE_PRIVATE).getString("logs_email",""));
         dialog().setTitle("Отправка пакета логов").setView(address).setNegativeButton("Отмена",null).setPositiveButton("Открыть письмо",(d,w)->{
@@ -1624,9 +1681,9 @@ public final class MainActivity extends Activity {
         }).show();
     }
     private void shareBundle(File zip,String mail){
-        if(busy||recording)return;
+        if(snapshotBusy||shareBusy||(!recording&&busy))return;
         if(Build.VERSION.SDK_INT<29){dialog().setTitle("Отправка вручную").setMessage("Откройте почтовое приложение и приложите ZIP из Download/CivicCAN.").setPositiveButton("OK",null).show();return;}
-        busy=true;status="Подготовка вложения…";
+        shareBusy=true;
         disk.execute(()->{
             android.net.Uri uri=null;
             try{
@@ -1639,7 +1696,7 @@ public final class MainActivity extends Activity {
             }catch(Exception e){android.util.Log.w("HondaPerformance","Mail attachment unavailable",e);}
             final android.net.Uri attachment=uri;
             ui.post(()->{
-                busy=false;if(isFinishing()||isDestroyed()||!foreground)return;
+                shareBusy=false;if(isFinishing()||isDestroyed()||!foreground)return;
                 if(attachment==null){dialog().setTitle("Не удалось открыть вложение").setMessage("ZIP сохранён внутри приложения; проверьте доступ к Download/CivicCAN.").setPositiveButton("OK",null).show();return;}
                 Intent send=new Intent(Intent.ACTION_SEND).setType("application/zip");
                 if(!mail.isEmpty())send.putExtra(Intent.EXTRA_EMAIL,new String[]{mail});
@@ -1648,7 +1705,7 @@ public final class MainActivity extends Activity {
                 send.putExtra(Intent.EXTRA_STREAM,attachment);
                 send.setClipData(android.content.ClipData.newRawUri("Honda logs",attachment));
                 send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                try{startActivity(Intent.createChooser(send,"Выберите почтовое приложение"));status="Пакет подготовлен к отправке";}
+                try{startActivity(Intent.createChooser(send,"Выберите почтовое приложение"));if(!recording)status="Пакет подготовлен к отправке";}
                 catch(Exception e){dialog().setTitle("Почтовое приложение недоступно").setMessage("ZIP остаётся в Download/CivicCAN. Отправьте его с телефона или компьютера.").setPositiveButton("OK",null).show();}
             });
         });
@@ -1990,7 +2047,7 @@ public final class MainActivity extends Activity {
     private final Runnable tick=this::refresh;
     private void refresh(){
         state.setText(status+"  |  Событий: "+events.get()+"  |  Кодов: "+live.size()+"  |  Потерь: "+drops.get());
-        start.setEnabled(!busy);stop.setEnabled(recording||!busy);stop.setText(recording?"STOP":(busy?"SAVING…":"LOGS"));marker.setEnabled(recording);save.setEnabled(!busy);
+        start.setEnabled(!busy);stop.setEnabled(!snapshotBusy&&!shareBusy&&(recording||!busy));stop.setText(snapshotBusy?"SAVING…":recording?"STOP":(busy?"SAVING…":"LOGS"));marker.setEnabled(recording);save.setEnabled(!busy);
         sampleGraphs();if(page==4)refreshVisualFuel();updateCircuitState();sampleAndroidBattery();if(recording&&SystemClock.elapsedRealtime()>=nextFuelCheckpoint){nextFuelCheckpoint=SystemClock.elapsedRealtime()+15000;checkpointFuel(false);}dashboard.invalidate();
         start.setAlpha(start.isEnabled()?1f:0.45f);stop.setAlpha(stop.isEnabled()?1f:0.45f);marker.setAlpha(marker.isEnabled()?1f:0.45f);save.setAlpha(save.isEnabled()?1f:0.45f);
         if(recording&&SystemClock.elapsedRealtime()-started>DURATION)end("time_limit");ui.postDelayed(tick,500);
@@ -2070,6 +2127,6 @@ public final class MainActivity extends Activity {
         });
     }
     @Override protected void onResume(){super.onResume();foreground=true;if(recording){if(carInfoUntil!=0)note("marker","CARINFO_RETURN");else note("marker","AUTO_APP_FOREGROUND");startSpeedGps();}carInfoUntil=0;}
-    @Override protected void onStop(){foreground=false;stopSpeedGps();stopCircuit();if(recording){note("marker",SystemClock.elapsedRealtime()<carInfoUntil?"CARINFO_BACKGROUND":"AUTO_APP_BACKGROUND");}else if(busy&&status.equals("Подготовка"))end("app_background_during_start");super.onStop();}
-    @Override protected void onDestroy(){stopSpeedGps();stopCircuit();ui.removeCallbacks(tick);if(recording||(busy&&status.equals("Подготовка")))end("destroy");ipc.shutdown();disk.execute(()->{drain();close();});disk.shutdown();super.onDestroy();}
+    @Override protected void onStop(){foreground=false;stopSpeedGps();stopCircuit();if(recording){note("marker",SystemClock.elapsedRealtime()<carInfoUntil?"CARINFO_BACKGROUND":"AUTO_APP_BACKGROUND");}/* pending initialization continues after ordinary minimization */super.onStop();}
+    @Override protected void onDestroy(){stopSpeedGps();stopCircuit();ui.removeCallbacks(tick);if(recording||(busy&&status.equals("Подготовка")))end("destroy");stopRecordingGuard();snapshotDisk.shutdown();ipc.shutdown();disk.execute(()->{drain();close();});disk.shutdown();super.onDestroy();}
 }
