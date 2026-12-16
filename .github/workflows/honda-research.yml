@@ -13,6 +13,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: android-actions/setup-android@v3
       - name: SDK
         run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
       - name: Compile isolated diagnostic APK
@@ -26,7 +27,7 @@ jobs:
           javac -encoding UTF-8 --release 8 -classpath "$SDK" -d build/classes $(find "$SRC/java" -name '*.java')
           jar cf build/classes.jar -C build/classes .
           "$BT/d8" --release --min-api 23 --lib "$SDK" --output build/dex build/classes.jar
-          "$BT/aapt2" link -I "$SDK" --manifest build/AndroidManifest.xml --min-sdk-version 23 --target-sdk-version 32 --version-code 182 -o build/base.apk
+          "$BT/aapt2" link -I "$SDK" --manifest build/AndroidManifest.xml --min-sdk-version 23 --target-sdk-version 32 --version-code 182 --version-name 1.8.2-test -o build/base.apk
           (cd build/dex && zip -q -j ../base.apk classes*.dex)
           "$BT/zipalign" -f 4 build/base.apk build/aligned.apk
           keytool -genkeypair -keystore build/test.jks -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Research Debug"
