@@ -16,7 +16,7 @@ import org.json.*;
 
 public final class MainActivity extends Activity {
     private static final String TK="com.syu.ipc.IRemoteToolkit", MOD="com.syu.ipc.IRemoteModule", CB="com.syu.ipc.IModuleCallback";
-    private static final long LIMIT=24L*1024*1024, DURATION=45L*60*1000;
+    private static final long LIMIT=128L*1024*1024, DURATION=8L*60*60*1000;
     private static final int EXPORT=41;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ExecutorService ipc=Executors.newSingleThreadExecutor();
@@ -1281,7 +1281,7 @@ public final class MainActivity extends Activity {
             poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
             l(c,page==3?"MODULES":page==6?"TRACK":page==7?"TECHNICAL":"FK7 / TELEMETRY",47,30,24,ink,true);l(c,"FK7   /   "+(page==1?"TRIP":page==2?"DIAGNOSTICS":page==4?"FUEL":page==5?"LOGS":page==6?"TRACK":page==7?"TECHNICAL":page==8?"BOOST":page==9?"OEM CHANNELS":page==10?"DEEP TELEMETRY":"MODULES"),49,46,12,muted,true);
             text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
-            text(c,"1.8.2   /   RESEARCH",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            text(c,"1.8.3   /   AUTO RESEARCH",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
             }
             if(page==0){
                 typeR(c,rpmOk,speedOk,rev,vel);
@@ -1417,7 +1417,7 @@ public final class MainActivity extends Activity {
         @Override public int delete(android.net.Uri u,String s,String[] a){throw new UnsupportedOperationException();}
     }
     private void begin(){
-        if(busy||recording||updatePending||updateChecking)return;resetLab();resetOem();resetDeep();resetNew();synchronized(parseLock){researchFrames.clear();researchOverflow=0;}carInfoUntil=0;loadRoute();synchronized(boostTestLock){boostTests.clear();activeBoost=null;}graphHead=graphSize=0;graphTime=graphFrames=0;getPreferences(MODE_PRIVATE).edit().remove("update_hold_version").apply();busy=true;status="Подготовка";int g=generation.incrementAndGet();
+        if(busy||recording||updatePending||updateChecking)return;resetLab();resetOem();resetDeep();resetNew();synchronized(parseLock){researchFrames.clear();researchOverflow=0;resetAutoResearch();}carInfoUntil=0;loadRoute();synchronized(boostTestLock){boostTests.clear();activeBoost=null;}graphHead=graphSize=0;graphTime=graphFrames=0;getPreferences(MODE_PRIVATE).edit().remove("update_hold_version").apply();busy=true;status="Подготовка";int g=generation.incrementAndGet();
         synchronized(fuelLock){fuelCheckpoint=0;nextFuelCheckpoint=0;}
         synchronized(circuitLock){circuitPoints=new JSONArray();circuitLaps=new JSONArray();circuitStart=0;lapBest=-1;}
         events.set(0);drops.set(0);frames.set(0);live.clear();tripValues.clear();synchronized(parseLock){stream.clear();signals.clear();numericFields.clear();tempFields.clear();tempEngineStart=0;boostFields.clear();motion.clear();motionAt=0;boostRiseCount=0;rpmEstimate=-1;lastRpmTime=0;speedEstimate=-1;maxSpeed=-1;lastSpeedTime=0;distanceKm=0;observedSeconds=0;lastSpeedExact=-1;shownMaxRpm=-1;}smoothRpm=-1;nextBatterySample=0;androidMv=-1;storageFailed=false;started=SystemClock.elapsedRealtime();
@@ -1427,7 +1427,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.8.2 Research Lab");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","subscription only; module 7 + module 12 metadata");write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.8.3 Auto Research");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;bind(g);startSpeedGps();});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -1474,7 +1474,7 @@ public final class MainActivity extends Activity {
             };
             status="Подписка на события…";
             ArrayList<Integer> codes=new ArrayList<>();
-            for(int c:new int[]{14,16,1000,1005,1019,1049})codes.add(c);
+            for(int c:new int[]{1019,1049,230,231,326,327,149,224,14,16,1000,1005})codes.add(c);
             for(int c=0;c<128;c++)if(c!=14&&c!=16)codes.add(c);
             for(int c=500;c<=559;c++)codes.add(c);
             for(int c:OEM_CODES)if(!codes.contains(c))codes.add(c);
@@ -1508,6 +1508,7 @@ public final class MainActivity extends Activity {
                         if(value<=30000){long now=SystemClock.elapsedRealtime();double exact=value/100.0;observeCanMotion(exact,now);long dt=now-lastSpeedTime;if(lastSpeedExact>=0&&dt>0&&dt<=2000){distanceKm+=(lastSpeedExact+exact)*0.5*dt/3600000.0;observedSeconds+=dt/1000.0;}lastSpeedExact=exact;speedEstimate=(int)Math.round(exact);maxSpeed=Math.max(maxSpeed,speedEstimate);lastSpeedTime=now;}
                     }
                     observeFrame(len);
+                    observeAutoResearch(SystemClock.elapsedRealtime());
                     stream.subList(0,total).clear();
                 }
             }
@@ -1873,6 +1874,60 @@ public final class MainActivity extends Activity {
     }
     // Research Lab: passive observation of validated frames, bounded manual CarInfo window.
     private volatile long carInfoUntil=0;
+    // Automatic observations only. An RPM trend is not an engine-load/boost measurement,
+    // and elapsed warm-up time is not a measured coolant temperature.
+    private long autoSampleAt,autoFirstRunning,autoTrendMarkAt;
+    private int autoEngine,autoMotion,autoLastRpm,autoTrend,autoWarmIndex;
+    private final int[] AUTO_WARM_SECONDS={60,180,300,600,900,1200};
+    private final JSONArray autoResearchMarkers=new JSONArray();
+    private void resetAutoResearch(){
+        autoSampleAt=autoFirstRunning=autoTrendMarkAt=0;
+        autoEngine=autoMotion=-1;autoLastRpm=-1;autoTrend=autoWarmIndex=0;
+        while(autoResearchMarkers.length()>0)autoResearchMarkers.remove(autoResearchMarkers.length()-1);
+    }
+    private void autoResearchMark(String name,long now){
+        try{
+            JSONObject q=row("marker");q.put("detail",name);q.put("automatic",true);
+            q.put("rpm",lastRpmTime>0&&now-lastRpmTime<=2000?rpmEstimate:JSONObject.NULL);
+            q.put("speed_kmh",lastSpeedTime>0&&now-lastSpeedTime<=2000?speedEstimate:JSONObject.NULL);
+            q.put("interpretation","observed state or trend, not verified coolant, load, pedal or boost");
+            enqueue(q);if(autoResearchMarkers.length()<1024)autoResearchMarkers.put(q);
+        }catch(JSONException ignored){}
+    }
+    private void observeAutoResearch(long now){
+        if(autoSampleAt>0&&now-autoSampleAt<500)return;
+        long dt=autoSampleAt==0?0:now-autoSampleAt;autoSampleAt=now;
+        boolean rOk=lastRpmTime>0&&now-lastRpmTime<=2000&&rpmEstimate>=0;
+        boolean sOk=lastSpeedTime>0&&now-lastSpeedTime<=2000&&speedEstimate>=0;
+        int r=rOk?rpmEstimate:-1,sp=sOk?speedEstimate:-1;
+        if(rOk){
+            int state=r>=400?1:r<=100?0:autoEngine;
+            if(state>=0&&state!=autoEngine){
+                autoEngine=state;
+                autoResearchMark(state==1?"AUTO_ENGINE_RUNNING_OBSERVED":"AUTO_ENGINE_STOPPED_OBSERVED",now);
+                if(state==1&&autoFirstRunning==0){autoFirstRunning=now;autoResearchMark("AUTO_WARMUP_OBSERVATION_START",now);}
+            }
+        }
+        if(sOk){
+            int state=sp>=4?1:sp<=1?0:autoMotion;
+            if(state>=0&&state!=autoMotion){autoMotion=state;autoResearchMark(state==1?"AUTO_MOVING":"AUTO_STATIONARY",now);}
+        }
+        if(autoFirstRunning>0&&rOk&&autoEngine==1){
+            long seconds=(now-autoFirstRunning)/1000;
+            while(autoWarmIndex<AUTO_WARM_SECONDS.length&&seconds>=AUTO_WARM_SECONDS[autoWarmIndex]){
+                autoResearchMark("AUTO_WARMUP_ELAPSED_"+AUTO_WARM_SECONDS[autoWarmIndex]+"S",now);autoWarmIndex++;
+            }
+        }
+        if(rOk&&sOk&&sp>=4&&autoLastRpm>=0&&dt>=500&&dt<=2000){
+            double slope=(r-autoLastRpm)*1000.0/dt;
+            int trend=slope>=350?1:slope<=-350?-1:Math.abs(slope)<150?0:autoTrend;
+            if(trend!=autoTrend&&(autoTrendMarkAt==0||now-autoTrendMarkAt>=2500)){
+                autoTrend=trend;
+                if(trend!=0){autoTrendMarkAt=now;autoResearchMark(trend>0?"AUTO_RPM_RISE_MOVING":"AUTO_RPM_FALL_MOVING",now);}
+            }
+        }else autoTrend=0;
+        autoLastRpm=r;
+    }
     private static final int RESEARCH_MAX=512;
     private long researchOverflow=0;
     private final TreeMap<String,ResearchFrame> researchFrames=new TreeMap<>();
@@ -1901,7 +1956,7 @@ public final class MainActivity extends Activity {
             ResearchFrame f=e.getValue();JSONObject q=new JSONObject();q.put("key",e.getKey());q.put("count",f.count);q.put("mean_hz",f.hz());q.put("first_elapsed_ms",f.first-started);q.put("last_elapsed_ms",f.last-started);
             JSONArray b=new JSONArray(),t=new JSONArray();for(int i=0;i<f.bytes.length;i++){b.put(f.bytes[i]);t.put(f.changed[i]==0?JSONObject.NULL:f.changed[i]-started);}q.put("last_payload",b);q.put("last_change_elapsed_ms",t);a.put(q);
         }j.put("inventory_overflow_frames",researchOverflow);}
-        j.put("frames",a);j.put("coolant","SEARCHING");j.put("boost","SEARCHING");j.put("mode","passive validated RX; no TX interception or commands; CarInfo manual bounded observation");return j;
+        j.put("frames",a);synchronized(parseLock){j.put("auto_markers",autoResearchMarkers);j.put("first_running_observed_elapsed_ms",autoFirstRunning==0?JSONObject.NULL:autoFirstRunning-started);}j.put("coolant","SEARCHING");j.put("boost","SEARCHING");j.put("mode","passive validated RX; automatic markers from observed RPM/speed/time; no TX interception or commands; background recording while process survives");return j;
     }
     private String researchText(){
         StringBuilder b=new StringBuilder("COOLANT: SEARCHING    BOOST: SEARCHING\n* = byte changed in last 2 sec\nFrequency averaged over first to last frame\n\n");
@@ -1925,7 +1980,7 @@ public final class MainActivity extends Activity {
         long now=SystemClock.elapsedRealtime();
         if(lastSpeedTime==0||now-lastSpeedTime>2000||speedEstimate!=0){Toast.makeText(this,"CarInfo: остановитесь и дождитесь скорости 0",Toast.LENGTH_LONG).show();return;}
         final int g=generation.get();final long deadline=now+120000;carInfoUntil=deadline;note("marker","CARINFO_ARM");
-        ui.postDelayed(()->{if(recording&&generation.get()==g&&carInfoUntil==deadline){carInfoUntil=0;note("marker","CARINFO_TIMEOUT");if(!foreground)end("carinfo_window_timeout");}},120000);
+        ui.postDelayed(()->{if(recording&&generation.get()==g&&carInfoUntil==deadline){carInfoUntil=0;note("marker","CARINFO_TIMEOUT");/* auto session continues until STOP or safety limit */}},120000);
         Toast.makeText(this,"Откройте штатный CarInfo вручную и вернитесь за 120 сек. Запись продолжится, если Android сохранит процесс.",Toast.LENGTH_LONG).show();
     }
     private void mark(){
@@ -2014,7 +2069,7 @@ public final class MainActivity extends Activity {
             });
         });
     }
-    @Override protected void onResume(){super.onResume();foreground=true;if(carInfoUntil!=0){if(recording){note("marker","CARINFO_RETURN");startSpeedGps();}carInfoUntil=0;}}
-    @Override protected void onStop(){foreground=false;stopSpeedGps();stopCircuit();if(recording&&SystemClock.elapsedRealtime()<carInfoUntil){note("marker","CARINFO_BACKGROUND");}else if(recording||(busy&&status.equals("Подготовка")))end("app_background");super.onStop();}
+    @Override protected void onResume(){super.onResume();foreground=true;if(recording){if(carInfoUntil!=0)note("marker","CARINFO_RETURN");else note("marker","AUTO_APP_FOREGROUND");startSpeedGps();}carInfoUntil=0;}
+    @Override protected void onStop(){foreground=false;stopSpeedGps();stopCircuit();if(recording){note("marker",SystemClock.elapsedRealtime()<carInfoUntil?"CARINFO_BACKGROUND":"AUTO_APP_BACKGROUND");}else if(busy&&status.equals("Подготовка"))end("app_background_during_start");super.onStop();}
     @Override protected void onDestroy(){stopSpeedGps();stopCircuit();ui.removeCallbacks(tick);if(recording||(busy&&status.equals("Подготовка")))end("destroy");ipc.shutdown();disk.execute(()->{drain();close();});disk.shutdown();super.onDestroy();}
 }
