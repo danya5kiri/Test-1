@@ -67,10 +67,13 @@ public final class MainActivity extends Activity {
         LastTrack(String m,double s){mode=m;seconds=s;}
     }
     private volatile LastTrack lastTrack=null;
-    private synchronized void saveLastTrack(String mode,double seconds){
+    private final Object lastTrackLock=new Object();
+    private void saveLastTrack(String mode,double seconds){
         if(!Double.isFinite(seconds)||seconds<=0)return;
-        lastTrack=new LastTrack(mode,seconds);
-        getPreferences(MODE_PRIVATE).edit().putString("last_track_mode",mode).putString("last_track_seconds",Double.toString(seconds)).apply();
+        synchronized(lastTrackLock){
+            lastTrack=new LastTrack(mode,seconds);
+            getPreferences(MODE_PRIVATE).edit().putString("last_track_mode",mode).putString("last_track_seconds",Double.toString(seconds)).apply();
+        }
     }
     private void restoreLastTrack(){
         try{
