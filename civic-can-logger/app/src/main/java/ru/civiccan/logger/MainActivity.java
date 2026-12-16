@@ -76,7 +76,16 @@ public final class MainActivity extends Activity {
     private String recordKey(String mode,String track,String gate,int direction){return mode.equals("LAP")?"LAP:"+track+":"+gate+":"+direction:mode;}
     private String timeLabel(double seconds){return seconds>0?fmt(seconds,2)+" s":"—";}
     private double bestFor(String mode){return trackBests.optDouble(mode,-1);}
-    private String lapRecordLabel(){String prefix="LAP:"+circuitTrack+":";double best=-1;JSONObject b=trackBests;for(Iterator<String> it=b.keys();it.hasNext();){String k=it.next();double v=b.optDouble(k,-1);if(k.startsWith(prefix)&&v>0&&(best<0||v<best))best=v;}return timeLabel(best);}
+    private JSONObject trackGateSetting(){try{return new JSONObject(getPreferences(MODE_PRIVATE).getString("gate:"+circuitTrack,"{}"));}catch(Exception e){return new JSONObject();}}
+    private JSONArray lapTrace(long from,long to){
+        JSONArray out=new JSONArray();long a=from-started,b=to-started;
+        int n=circuitPoints.length(),first=0;while(first<n&&circuitPoints.optJSONObject(first).optLong("elapsed_ms")<a)first++;
+        int end=first;while(end<n&&circuitPoints.optJSONObject(end).optLong("elapsed_ms")<=b)end++;
+        int step=Math.max(1,(end-first+95)/96);
+        try{for(int i=first;i<end;i+=step){JSONObject p=circuitPoints.optJSONObject(i);if(p.optDouble("accuracy_m",999)<0||p.optDouble("accuracy_m",999)>10)continue;JSONArray xy=new JSONArray();xy.put(p.optDouble("lat"));xy.put(p.optDouble("lon"));out.put(xy);}}catch(Exception ignored){}
+        return out;
+    }
+    private String lapRecordLabel(){String prefix="LAP:"+circuitTrack+":"+trackGateSetting().toString()+":";double best=-1;JSONObject b=trackBests;for(Iterator<String> it=b.keys();it.hasNext();){String k=it.next();double v=b.optDouble(k,-1);if(k.startsWith(prefix)&&v>0&&(best<0||v<best))best=v;}return timeLabel(best);}
     private void saveTrackResult(String mode,double sec,JSONObject details){
         if(!Double.isFinite(sec)||sec<=0)return;
         synchronized(lastTrackLock){try{
@@ -205,11 +214,16 @@ public final class MainActivity extends Activity {
         if(d>45){routeIndex=-1;routeRunStart=0;return;}
         routeIndex=best;if(best==n-1&&t-routeRunStart>3000)routeResult=(t-routeRunStart)/1000.0;
     }
+    private void showTrackRecords(){
+        StringBuilder b=new StringBuilder();for(String mode:dragNames)b.append(mode).append("   ").append(timeLabel(bestFor(mode))).append("\n");
+        b.append("\nLAP • ").append(circuitTrack).append("   ").append(lapRecordLabel());
+        dialog().setTitle("PERSONAL RECORDS • estimates").setMessage(b.toString()).setPositiveButton("OK",null).show();
+    }
     private void showTrackHistory(){
         if(recording&&speedEstimate!=0){Toast.makeText(this,"История на стоянке",Toast.LENGTH_SHORT).show();return;}
         JSONArray h=trackHistory;int n=h.length();if(n==0){dialog().setTitle("TRACK HISTORY").setMessage("Нет завершённых измерений").setPositiveButton("OK",null).show();return;}
         String[] items=new String[n];for(int i=0;i<n;i++){JSONObject q=h.optJSONObject(n-1-i);items[i]=q.optString("mode")+"   "+timeLabel(q.optDouble("seconds_estimate",-1))+(q.optBoolean("new_record")?" • PB":"");}
-        dialog().setTitle("TRACK HISTORY • estimates").setItems(items,(d,i)->{reportIndex=n-1-i;selectPage(11);}).setNegativeButton("Закрыть",null).show();
+        dialog().setTitle("TRACK HISTORY • estimates").setItems(items,(d,i)->{reportIndex=n-1-i;selectPage(11);}).setNeutralButton("Рекорды",(d,w)->showTrackRecords()).setNegativeButton("Закрыть",null).show();
     }
     private void trackActions(){
         if(recording&&(lastSpeedTime==0||speedEstimate!=0||SystemClock.elapsedRealtime()-lastSpeedTime>2000)){Toast.makeText(this,"Настройка на стоянке",Toast.LENGTH_SHORT).show();return;}
@@ -1074,7 +1088,11 @@ public final class MainActivity extends Activity {
             fill(night?0x45ff2447:0x22c91632);p.setStyle(Paint.Style.STROKE);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);p.setStrokeWidth(13);c.drawPath(q,p);
             p.setColor(night?0xff080a0f:0xffd5d9de);p.setStrokeWidth(10);c.drawPath(q,p);
             p.setColor(red);p.setStrokeWidth(6.6f);c.drawPath(q,p);
-            p.setColor(night?0xffffa0a9:0xffffe0e5);p.setStrokeWidth(.9f);p.setPathEffect(new DashPathEffect(new float[]{2.1f,2.4f},0));c.drawPath(q,p);p.setPathEffect(null);p.setStyle(Paint.Style.FILL);c.restore();
+            PathMeasure pm=new PathMeasure(q,true);float length=pm.getLength();Path firstSector=new Path();pm.getSegment(0,length*.30f,firstSector,true);
+            p.setColor(night?0xffff7930:0xffe74829);p.setStrokeWidth(6.6f);c.drawPath(firstSector,p);
+            p.setStyle(Paint.Style.FILL);
+            float[] pos=new float[2],tan=new float[2];for(int i=1;i<=5;i++){if(pm.getPosTan(length*i/6,pos,tan)){float px=pos[0],py=pos[1],tx=tan[0],ty=tan[1];line(c,px-2.2f*tx-1.6f*ty,py-2.2f*ty+1.6f*tx,px,py,Color.WHITE,.8f);line(c,px,py,px-2.2f*tx+1.6f*ty,py-2.2f*ty-1.6f*tx,Color.WHITE,.8f);}}
+            c.restore();
             mid(c,h>=100?"ЗМЕИНКА • СХЕМА / PREVIEW":"ЗМЕИНКА • PREVIEW",x+w/2,y+h-2,h>=100?12:9,muted,true);
         }
         private void route(Canvas c,float x,float y,float w,float h){
@@ -1335,6 +1353,16 @@ public final class MainActivity extends Activity {
             String state; synchronized(dragLock){state=dragState;}
             l(c,state,22,437,13,muted,true);text(c,"CAN / GPS • ESTIMATE",978,437,11,hot(),true,Paint.Align.RIGHT);
         }
+        private void drawReportTrace(Canvas c,JSONArray points,float x,float y,float w,float h){
+            fill(panel);c.drawRoundRect(x,y,x+w,y+h,6,6,p);
+            if(points==null||points.length()<2){mid(c,"GPS TRACE • нет сохранённых точек",x+w/2,y+h/2,13,muted,true);return;}
+            double minA=90,maxA=-90,minB=180,maxB=-180;int n=points.length();
+            for(int i=0;i<n;i++){JSONArray q=points.optJSONArray(i);if(q==null)continue;double a=q.optDouble(0),b=q.optDouble(1);minA=Math.min(a,minA);maxA=Math.max(a,maxA);minB=Math.min(b,minB);maxB=Math.max(b,maxB);}
+            double cos=Math.cos(Math.toRadians((minA+maxA)/2)),dx=Math.max(1e-8,(maxB-minB)*cos),dy=Math.max(1e-8,maxA-minA),k=Math.min((w-26)/dx,(h-20)/dy);
+            float ox=x+(w-(float)(dx*k))/2,oy=y+(h-(float)(dy*k))/2;Path q=new Path();float firstX=0,firstY=0,lastX=0,lastY=0;
+            for(int i=0;i<n;i++){JSONArray a=points.optJSONArray(i);if(a==null)continue;lastX=ox+(float)((a.optDouble(1)-minB)*cos*k);lastY=oy+(float)((maxA-a.optDouble(0))*k);if(i==0){firstX=lastX;firstY=lastY;q.moveTo(lastX,lastY);}else q.lineTo(lastX,lastY);}
+            fill(night?0x55ff2447:0x33c91632);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(10);p.setStrokeJoin(Paint.Join.ROUND);p.setStrokeCap(Paint.Cap.ROUND);c.drawPath(q,p);p.setColor(hot());p.setStrokeWidth(4);c.drawPath(q,p);p.setStyle(Paint.Style.FILL);fill(ink);c.drawCircle(firstX,firstY,4,p);fill(hot());c.drawCircle(lastX,lastY,4,p);
+        }
         private void reportScreen(Canvas c){
             JSONArray h=trackHistory;int n=h.length(),i=reportIndex<0?n-1:Math.max(0,Math.min(n-1,reportIndex));JSONObject q=h.optJSONObject(i);
             sportTile(c,300,75,675,78,true);fill(hot());c.drawRoundRect(315,88,361,135,5,5,p);trophy(c,323,96,1.05f,Color.WHITE);
@@ -1347,7 +1375,7 @@ public final class MainActivity extends Activity {
             flatMetric(c,"CATEGORY RECORD",q==null?"—":timeLabel(q.optDouble("category_best",-1)),"CAN / GPS • estimate",315,174);
             flatMetric(c,"MAX SPEED",q!=null&&q.has("max_kmh")?fmt(q.optDouble("max_kmh"),1):"—","km/h",550,174);
             flatMetric(c,"CAN SAMPLE GAP",q!=null&&q.has("max_sample_gap_ms")?fmt(q.optDouble("max_sample_gap_ms"),0):"—","ms",780,174);
-            if(q!=null&&"LAP".equals(q.optString("mode"))){mid(c,q.optString("track"),640,249,15,ink,true);mid(c,"GPS • "+fmt(q.optDouble("distance_m_estimate",0),0)+" m • маршрут в ZIP",640,271,13,muted,true);}
+            if(q!=null&&"LAP".equals(q.optString("mode"))){l(c,q.optString("track"),316,244,14,ink,true);text(c,"GPS • "+fmt(q.optDouble("distance_m_estimate",0),0)+" m",956,244,13,muted,true,Paint.Align.RIGHT);drawReportTrace(c,q.optJSONArray("trace"),320,250,636,112);}
             else if(q!=null){double dist=q.optDouble("distance_m",0);line(c,330,264,947,264,edge,10);line(c,330,264,947,264,hot(),4);finishFlag(c,920,238);l(c,"START",330,290,13,muted,true);text(c,dist>0?fmt(dist,1)+" m":"FINISH",947,290,13,muted,true,Paint.Align.RIGHT);}
             l(c,n==0?"Нет сохранённых замеров":"Запись "+(i+1)+" / "+n+" • "+(q==null?"":q.optString("source","оценка")),25,375,13,muted,true);
             String[] buttons={"‹ PREV","NEXT ›","HISTORY","BACK"};for(int j=0;j<4;j++){sportTile(c,20+j*244,391,234,43,false);mid(c,buttons[j],137+j*244,418,16,ink,true);}
@@ -1929,7 +1957,7 @@ public final class MainActivity extends Activity {
         int direction=c2>0?1:-1;long cross=ta+Math.round(f*(tb-ta));
         if(lapStart==0){lapStart=cross;lapDirection=direction;lapDistance=0;return;}
         if(direction!=lapDirection||cross-lapStart<20000||lapDistance<100)return;
-        double sec=(cross-lapStart)/1000.0;JSONObject q=new JSONObject();q.put("seconds_estimate",sec);q.put("crossing_elapsed_ms",cross-started);q.put("distance_m_estimate",lapDistance);q.put("experimental",true);circuitLaps.put(q);JSONObject entry=new JSONObject(q.toString());entry.put("track",recordedTrack);entry.put("gate",circuitGate.toString());entry.put("direction",direction);entry.put("source","GPS gate; estimated");saveTrackResult("LAP",sec,entry);if(lapBest<0||sec<lapBest)lapBest=sec;lapStart=cross;lapDistance=0;
+        double sec=(cross-lapStart)/1000.0;JSONObject q=new JSONObject();q.put("seconds_estimate",sec);q.put("crossing_elapsed_ms",cross-started);q.put("distance_m_estimate",lapDistance);q.put("experimental",true);circuitLaps.put(q);JSONObject entry=new JSONObject(q.toString());entry.put("track",recordedTrack);entry.put("gate",circuitGate.toString());entry.put("direction",direction);entry.put("source","GPS gate; estimated");entry.put("trace",lapTrace(lapStart,cross));saveTrackResult("LAP",sec,entry);if(lapBest<0||sec<lapBest)lapBest=sec;lapStart=cross;lapDistance=0;
     }
     private JSONObject circuitReport()throws JSONException{
         JSONObject j=new JSONObject();j.put("track",recordedTrack);j.put("gate",circuitGate==null?JSONObject.NULL:circuitGate);j.put("points",circuitPoints);j.put("laps",circuitLaps);j.put("best_seconds_estimate",lapBest>0?lapBest:JSONObject.NULL);j.put("reverse_reference",reverseRoute);j.put("reference_route_seconds_estimate",routeResult>=0?routeResult:JSONObject.NULL);j.put("note","Opt-in GPS only; raw route contains location. Lap estimates require manually verified gate; no official timing.");return j;
