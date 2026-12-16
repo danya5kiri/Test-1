@@ -1211,6 +1211,22 @@ public final class MainActivity extends Activity {
             mid(c,"LONG "+(gy?fmt(gLong,2):"—")+" g",x,y+r+17,12,ink,true);
             mid(c,"LAT "+(gx?fmt(gLat,2):"—")+" g • GPS",x,y+r+32,11,muted,false);
         }
+        private void finishFlag(Canvas c,float x,float y){
+            // Vector checkered finish flag; contrast follows the current theme.
+            c.save();c.translate(x,y);
+            int light=0xfffafafa,dark=0xff18191c;
+            line(c,1,1,1,20,ink,1.8f);
+            Path flag=new Path();flag.moveTo(2,1);flag.lineTo(22,3);flag.lineTo(22,15);flag.lineTo(2,13);flag.close();
+            fill(light);c.drawPath(flag,p);
+            for(int row=0;row<3;row++)for(int col=0;col<4;col++){
+                if(((row+col)&1)==0){
+                    float a=2+5*col,b=a+5,ya=1+4*row+.5f*col,yb=ya+.5f;
+                    poly(c,dark,a,ya,b,yb,b,yb+4,a,ya+4);
+                }
+            }
+            fill(ink);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(.9f);c.drawPath(flag,p);p.setStyle(Paint.Style.FILL);
+            c.restore();
+        }
         private void typeR(Canvas c,boolean rpmOk,boolean speedOk,int rev,int vel){
             // Single dashboard: white/red swept tach, live shift lights, no header or side gauges.
             for(int i=0;i<12;i++){float x=330+i*30;boolean active=rpmOk&&rev>=1000+i*500;int col=i<6?0xffe6c430:i<9?0xffff8c22:0xffff2345;
@@ -1231,7 +1247,8 @@ public final class MainActivity extends Activity {
             Path q=new Path();q.moveTo(20,224);q.lineTo(365,224);q.cubicTo(385,224,391,241,417,241);q.lineTo(576,241);q.cubicTo(604,241,611,224,635,224);q.lineTo(980,224);
             fill(night?0x60ff163d:0x30c91632);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(8);c.drawPath(q,p);p.setColor(hot());p.setStrokeWidth(2);c.drawPath(q,p);p.setStyle(Paint.Style.FILL);
             LastTrack recent=lastTrack;
-            l(c,"LAP  ›",25,286,16,muted,true);
+            finishFlag(c,25,271);
+            l(c,"LAP  ›",52,286,16,muted,true);
             l(c,recent==null?"—":fmt(recent.seconds,2)+" s",25,323,27,ink,true);
             l(c,recent==null?"TRACK":recent.mode.equals("LAP")?"LAST LAP":recent.mode+" • LAST",25,349,13,muted,true);
             glowLine(c,25,358,180);
