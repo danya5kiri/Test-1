@@ -636,17 +636,24 @@ public final class MainActivity extends Activity {
             boolean active=(v==instruments&&page==0)||(v==menu&&page!=0&&page!=7&&page!=6&&page!=11)||(v==trackNav&&(page==6||page==11))||(v==technical&&page==7);
             int color=(active||v==stop)?(night?0xffff344c:0xffc91632):(night?0xffe6e9ee:0xff19202a);
             v.setTextColor(active?0xffffffff:color);
-            v.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(night?0x22ffffff:0x18000000),active?new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR,new int[]{0xffa8092d,0xffef1748,0xffb60c30}):new android.graphics.drawable.ColorDrawable(night?0xff101015:0xfff4f4f6),new android.graphics.drawable.ColorDrawable(0xffffffff)));
+            v.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(night?0x22ffffff:0x18000000),new NavTab(active),new android.graphics.drawable.ColorDrawable(0xffffffff)));
             if(v==theme){ThemeGlyph glyph=new ThemeGlyph(night,night?0xfff0f2f4:0xff20242b);v.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(night?0x22ffffff:0x18000000),glyph,new android.graphics.drawable.ColorDrawable(0xffffffff)));}
         }
         navBar.setBackground(new NavRail());dashboard.invalidate();
     }
+    private final class NavTab extends android.graphics.drawable.Drawable {
+        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);final boolean active;
+        NavTab(boolean a){active=a;}
+        @Override public void draw(Canvas c){if(!active)return;Rect b=getBounds();
+            Path q=new Path();q.moveTo(b.left,b.top);q.lineTo(b.right,b.top);q.lineTo(b.right-dp(8),b.bottom);q.lineTo(b.left,b.bottom);q.close();
+            paint.setShader(new LinearGradient(b.left,b.top,b.right,b.bottom,new int[]{0xffa8092d,0xffef1748,0xffb60c30},null,Shader.TileMode.CLAMP));c.drawPath(q,paint);paint.setShader(null);}
+        @Override public void setAlpha(int a){} @Override public void setColorFilter(ColorFilter f){} @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
+    }
     private final class NavRail extends android.graphics.drawable.Drawable {
         final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
-        @Override public void draw(Canvas c){Rect b=getBounds();float w=b.width(),h=b.height();float left=dp(8),right=w-dp(8),cell=(right-left-dp(54))/6f;int a=page==0?0:page==7?3:(page==6||page==11)?2:1;float cx=left+(a+.5f)*cell;
-            p.setShader(null);p.setColor(night?0xff34373d:0xffc7cbd0);p.setStrokeWidth(1);c.drawLine(left,1,right,1,p);
-            // No separators between the main navigation tabs.
-            p.setShader(new LinearGradient(cx-cell*.5f,0,cx+cell*.5f,0,new int[]{0x00ff253d,0x55ff253d,0x00ff253d},null,Shader.TileMode.CLAMP));c.drawRect(cx-cell*.5f,h-9,cx+cell*.5f,h,p);p.setShader(null);p.setColor(night?0xffff263e:0xffc91632);p.setStrokeWidth(dp(2));c.drawLine(cx-cell*.29f,h-4,cx+cell*.29f,h-4,p);
+        @Override public void draw(Canvas c){Rect b=getBounds();float left=b.left+dp(4),right=b.right-dp(4);p.setShader(null);p.setStyle(Paint.Style.FILL);
+            p.setColor(night?0xff101015:0xfff4f4f6);c.drawRoundRect(left,b.top+1,right,b.bottom-dp(2),dp(4),dp(4),p);
+            p.setColor(night?0xff343039:0xffd9d9df);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1);c.drawRoundRect(left,b.top+1,right,b.bottom-dp(2),dp(4),dp(4),p);p.setStyle(Paint.Style.FILL);
         }
         @Override public void setAlpha(int a){} @Override public void setColorFilter(ColorFilter f){} @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
     }
@@ -1329,8 +1336,8 @@ public final class MainActivity extends Activity {
         }
         private void typeR(Canvas c,boolean rpmOk,boolean speedOk,int rev,int vel){
             // Artwork beneath instruments and the LAP tile, identical geometry in both palettes.
-            c.save();c.clipRect(0,215,1000,445);
-            if(sharedHome!=null)art(c,sharedHome,126,207,748,234);else art(c,night?homeNight:homeDay,126,207,748,234);
+            c.save();c.clipRect(0,198,1000,445);
+            if(sharedHome!=null)art(c,sharedHome,126,190,748,252);else art(c,night?homeNight:homeDay,126,190,748,252);
             c.restore();rpmEdgeGlow(c,rpmOk,rev);
             float lastX=0,lastY=0;
             for(int i=0;i<=80;i++){float f=i/80f,xx=80+840*f,yy=111-66*(float)Math.sin(Math.PI*f);
@@ -1347,11 +1354,11 @@ public final class MainActivity extends Activity {
                 poly(c,active?col:edge,x+4,y,x+27,y,x+23,y+10,x,y+10);
             }
             String speedValue=speedOk?String.valueOf(vel):gpsFresh()?fmt(gpsKmh,0):"—";
-            fill(base);p.setTypeface(raceDigits);p.setTextAlign(Paint.Align.CENTER);p.setTextSize(112);p.setTextSkewX(-.07f);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(4.5f);p.setStrokeJoin(Paint.Join.ROUND);c.drawText(speedValue,500,194,p);p.setStyle(Paint.Style.FILL);p.setTextSkewX(0);
-            racingNumber(c,speedValue,500,194,112,ink);
+            fill(base);p.setTypeface(raceDigits);p.setTextAlign(Paint.Align.CENTER);p.setTextSize(112);p.setTextSkewX(-.07f);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(4.5f);p.setStrokeJoin(Paint.Join.ROUND);c.drawText(speedValue,500,184,p);p.setStyle(Paint.Style.FILL);p.setTextSkewX(0);
+            racingNumber(c,speedValue,500,184,112,ink);
             String speedUnit=speedOk?"km/h • CAN":gpsFresh()?"km/h • GPS":"km/h";
-            fill(base);p.setTypeface(heavy);p.setTextSize(15);p.setTextAlign(Paint.Align.CENTER);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2.5f);p.setStrokeJoin(Paint.Join.ROUND);c.drawText(speedUnit,500,214,p);p.setStyle(Paint.Style.FILL);
-            mid(c,speedUnit,500,214,15,ink,true);
+            fill(base);p.setTypeface(heavy);p.setTextSize(15);p.setTextAlign(Paint.Align.CENTER);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2.5f);p.setStrokeJoin(Paint.Join.ROUND);c.drawText(speedUnit,500,204,p);p.setStyle(Paint.Style.FILL);
+            mid(c,speedUnit,500,204,15,ink,true);
             racingNumber(c,rpmOk?String.valueOf(rev):"—",158,183,57,ink);mid(c,"RPM",158,204,15,muted,true);glowLine(c,30,217,270);
             l(c,"RANGE",30,252,13,muted,true);l(c,remaining()+" km",30,281,28,ink,true);fadedRule(c,30,293,270);
             l(c,"TRIP A",30,316,13,muted,true);l(c,tripDistance()+" km",30,342,26,ink,true);fadedRule(c,30,354,270);
