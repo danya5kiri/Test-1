@@ -14,8 +14,9 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
-      - name: SDK
-        run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+          log-accepted-android-sdk-licenses: 'false'
       - name: Compile isolated diagnostic APK
         run: |
           set -euo pipefail
