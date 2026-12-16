@@ -1322,8 +1322,12 @@ public final class MainActivity extends Activity {
                 if(active){fill(night?0x55ffffff:0x15545454);c.drawRoundRect(x-2,y-2,x+29,y+13,5,5,p);}
                 poly(c,active?col:edge,x+4,y,x+27,y,x+23,y+10,x,y+10);
             }
-            racingNumber(c,speedOk?String.valueOf(vel):gpsFresh()?fmt(gpsKmh,0):"—",500,216,112,ink);
-            mid(c,speedOk?"km/h • CAN":gpsFresh()?"km/h • GPS":"km/h",500,234,15,muted,true);
+            String speedValue=speedOk?String.valueOf(vel):gpsFresh()?fmt(gpsKmh,0):"—";
+            fill(base);p.setTypeface(raceDigits);p.setTextAlign(Paint.Align.CENTER);p.setTextSize(112);p.setTextSkewX(-.07f);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(4.5f);p.setStrokeJoin(Paint.Join.ROUND);c.drawText(speedValue,500,216,p);p.setStyle(Paint.Style.FILL);p.setTextSkewX(0);
+            racingNumber(c,speedValue,500,216,112,ink);
+            String speedUnit=speedOk?"km/h • CAN":gpsFresh()?"km/h • GPS":"km/h";
+            fill(base);p.setTypeface(heavy);p.setTextSize(15);p.setTextAlign(Paint.Align.CENTER);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2.5f);p.setStrokeJoin(Paint.Join.ROUND);c.drawText(speedUnit,500,234,p);p.setStyle(Paint.Style.FILL);
+            mid(c,speedUnit,500,234,15,ink,true);
             racingNumber(c,rpmOk?String.valueOf(rev):"—",158,183,57,ink);mid(c,"RPM",158,204,15,muted,true);glowLine(c,30,217,270);
             l(c,"RANGE",30,252,13,muted,true);l(c,remaining()+" km",30,281,28,ink,true);fadedRule(c,30,293,270);
             l(c,"TRIP A",30,316,13,muted,true);l(c,tripDistance()+" km",30,342,26,ink,true);fadedRule(c,30,354,270);
@@ -1359,6 +1363,7 @@ public final class MainActivity extends Activity {
             fadedRule(c,33,186,310);
             for(int i=0;i<4;i++){int mode=new int[]{0,3,1,2}[i];float yy=203+i*21;l(c,dragNames[mode],33,yy,13,muted,true);text(c,timeLabel(bestFor(dragNames[mode])),306,yy,15,ink,true,Paint.Align.RIGHT);}
             route(c,321,77,669,244);
+            if("Змеинка • Владивосток".equals(circuitTrack)&&referenceRoute.length()<2&&(circuitStart==0||!circuitTrack.equals(recordedTrack)))text(c,"СХЕМА / PREVIEW",978,292,11,muted,true,Paint.Align.RIGHT);
             for(int i=0;i<10;i++)trackTile(c,i,18+(i%5)*194,298+(i/5)*64,188,57);
             String state; synchronized(dragLock){state=dragState;}
             l(c,state,22,437,13,muted,true);text(c,"CAN / GPS • ESTIMATE",978,437,11,hot(),true,Paint.Align.RIGHT);
