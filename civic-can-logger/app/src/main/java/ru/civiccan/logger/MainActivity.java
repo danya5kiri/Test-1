@@ -62,6 +62,23 @@ public final class MainActivity extends Activity {
     private long dragPrevAt=0,dragStart=0;
     private boolean dragReady=false;
     private final String[] dragNames={"0–100","100–200","403 м"};
+    private static final class LastTrack {
+        final String mode; final double seconds;
+        LastTrack(String m,double s){mode=m;seconds=s;}
+    }
+    private volatile LastTrack lastTrack=null;
+    private synchronized void saveLastTrack(String mode,double seconds){
+        if(!Double.isFinite(seconds)||seconds<=0)return;
+        lastTrack=new LastTrack(mode,seconds);
+        getPreferences(MODE_PRIVATE).edit().putString("last_track_mode",mode).putString("last_track_seconds",Double.toString(seconds)).apply();
+    }
+    private void restoreLastTrack(){
+        try{
+            String m=getPreferences(MODE_PRIVATE).getString("last_track_mode","");
+            double v=Double.parseDouble(getPreferences(MODE_PRIVATE).getString("last_track_seconds","-1"));
+            if((m.equals("LAP")||Arrays.asList(dragNames).contains(m))&&Double.isFinite(v)&&v>0)lastTrack=new LastTrack(m,v);
+        }catch(Exception ignored){}
+    }
     private final JSONArray dragResults=new JSONArray();
     private boolean reverseRoute=false;
     private JSONArray referenceRoute=new JSONArray();
@@ -95,7 +112,7 @@ public final class MainActivity extends Activity {
                 if(dragMode==3&&step>0&&dragDist+step>=403)f=(403-dragDist)/step;
                 else if(dragMode!=3&&dragPrev<goal&&kmh>=goal&&kmh>dragPrev)f=(goal-dragPrev)/(kmh-dragPrev);
                 if(f>=0&&f<=1){dragResult=(dragPrevAt+f*(now-dragPrevAt)-dragStart)/1000.0;dragState="Результат: "+fmt(dragResult,2)+" с • оценка CAN";
-                    try{JSONObject q=row("track_measurement");q.put("mode",dragNames[dragMode-1]);q.put("seconds_estimate",dragResult);q.put("max_sample_gap_ms",dragMaxGap);q.put("source","CAN speed; interpolation; start 1 km/h for 0-100 and 403 m");dragResults.put(q);enqueue(q);}catch(Exception ignored){}dragMode=0;
+                    try{JSONObject q=row("track_measurement");q.put("mode",dragNames[dragMode-1]);q.put("seconds_estimate",dragResult);q.put("max_sample_gap_ms",dragMaxGap);q.put("source","CAN speed; interpolation; start 1 km/h for 0-100 and 403 m");dragResults.put(q);enqueue(q);saveLastTrack(dragNames[dragMode-1],dragResult);}catch(Exception ignored){}dragMode=0;
                 }else{dragDist+=step;if(kmh<1||now-dragStart>120000){dragMode=0;dragState="Прерван: остановка / тайм-аут";}}
             }
             dragPrev=kmh;dragPrevAt=now;
@@ -524,7 +541,7 @@ public final class MainActivity extends Activity {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON|WindowManager.LayoutParams.FLAG_FULLSCREEN);
         immersive();
-        restoreInitialLedger();applyTechnicalBaseline();night=getPreferences(MODE_PRIVATE).getBoolean("night",true);cockpit=Math.max(0,Math.min(1,getPreferences(MODE_PRIVATE).getInt("cockpit",0)));
+        restoreInitialLedger();applyTechnicalBaseline();restoreLastTrack();night=getPreferences(MODE_PRIVATE).getBoolean("night",true);cockpit=Math.max(0,Math.min(1,getPreferences(MODE_PRIVATE).getInt("cockpit",0)));
         root=new LinearLayout(this);root.setOrientation(1);
         root.setPadding(dp(6),dp(3),dp(6),dp(3));
         dashboard=new Dashboard();root.addView(dashboard,new LinearLayout.LayoutParams(-1,0,1));
@@ -1210,8 +1227,11 @@ public final class MainActivity extends Activity {
             homeTurns(c);
             Path q=new Path();q.moveTo(20,224);q.lineTo(365,224);q.cubicTo(385,224,391,241,417,241);q.lineTo(576,241);q.cubicTo(604,241,611,224,635,224);q.lineTo(980,224);
             fill(night?0x60ff163d:0x30c91632);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(8);c.drawPath(q,p);p.setColor(hot());p.setStrokeWidth(2);c.drawPath(q,p);p.setStyle(Paint.Style.FILL);
-            l(c,"LAP",25,286,16,muted,true);l(c,lapStart>0?fmt((SystemClock.elapsedRealtime()-lapStart)/1000.0,2)+" s":"—",25,323,29,ink,true);
-            l(c,"BEST "+lapLabel(),25,349,13,muted,true);glowLine(c,25,358,180);
+            LastTrack recent=lastTrack;
+            l(c,"LAP  ›",25,286,16,muted,true);
+            l(c,recent==null?"—":fmt(recent.seconds,2)+" s",25,323,27,ink,true);
+            l(c,recent==null?"TRACK":recent.mode.equals("LAP")?"LAST LAP":recent.mode+" • LAST",25,349,13,muted,true);
+            glowLine(c,25,358,180);
             String[] names={"COOLANT","OIL TEMP","OUTSIDE","BOOST","STEER"};
             String[] vals={"—","—","—","—",steerText()};String[] units={"°C","°C","°C","bar","RAW"};
             for(int i=0;i<5;i++){float x=192+i*116;line(c,x,278,x,371,edge,1);mid(c,names[i],x+58,300,13,muted,true);mid(c,vals[i],x+58,335,28,ink,true);mid(c,units[i],x+58,351,11,muted,false);glowLine(c,x+40,363,x+76);}
@@ -1264,7 +1284,7 @@ public final class MainActivity extends Activity {
             if(e.getAction()!=android.view.MotionEvent.ACTION_UP)return true;
             float x=(e.getX()-offsetX)/viewScale,y=(e.getY()-offsetY)/viewScale;
             if(x<0||x>1000||y<0||y>445)return true;
-            if(page==0){if(y>395&&x>730)configureSpeedGps();performClick();return true;}
+            if(page==0){if(x>=15&&x<192&&y>=265&&y<=375)selectPage(6);else if(y>395&&x>730)configureSpeedGps();performClick();return true;}
             if(page==3){
                 if(y>=60&&y<=97&&x>=310&&x<=690)moduleG=x>=500;
                 else if(y>=350&&y<394){if(x<260)moduleLive=!moduleLive;else if(x>735)selectPage(4);}
@@ -1289,7 +1309,7 @@ public final class MainActivity extends Activity {
             poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
             l(c,page==3?"MODULES":page==6?"TRACK":page==7?"TECHNICAL":"FK7 / TELEMETRY",47,30,24,ink,true);l(c,"FK7   /   "+(page==1?"TRIP":page==2?"DIAGNOSTICS":page==4?"FUEL":page==5?"LOGS":page==6?"TRACK":page==7?"TECHNICAL":page==8?"BOOST":page==9?"OEM CHANNELS":page==10?"DEEP TELEMETRY":"MODULES"),49,46,12,muted,true);
             text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
-            text(c,"1.8.6   /   AUTO RESEARCH",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            text(c,"1.8.7   /   AUTO RESEARCH",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
             }
             if(page==0){
                 typeR(c,rpmOk,speedOk,rev,vel);
@@ -1435,7 +1455,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.8.6 Auto Research");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.8.7 Auto Research");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;startRecordingGuard();bind(g);if(foreground)startSpeedGps();});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -1815,7 +1835,7 @@ public final class MainActivity extends Activity {
         int direction=c2>0?1:-1;long cross=ta+Math.round(f*(tb-ta));
         if(lapStart==0){lapStart=cross;lapDirection=direction;lapDistance=0;return;}
         if(direction!=lapDirection||cross-lapStart<20000||lapDistance<100)return;
-        double sec=(cross-lapStart)/1000.0;JSONObject q=new JSONObject();q.put("seconds_estimate",sec);q.put("crossing_elapsed_ms",cross-started);q.put("distance_m_estimate",lapDistance);q.put("experimental",true);circuitLaps.put(q);if(lapBest<0||sec<lapBest)lapBest=sec;lapStart=cross;lapDistance=0;
+        double sec=(cross-lapStart)/1000.0;JSONObject q=new JSONObject();q.put("seconds_estimate",sec);q.put("crossing_elapsed_ms",cross-started);q.put("distance_m_estimate",lapDistance);q.put("experimental",true);circuitLaps.put(q);saveLastTrack("LAP",sec);if(lapBest<0||sec<lapBest)lapBest=sec;lapStart=cross;lapDistance=0;
     }
     private JSONObject circuitReport()throws JSONException{
         JSONObject j=new JSONObject();j.put("track",recordedTrack);j.put("gate",circuitGate==null?JSONObject.NULL:circuitGate);j.put("points",circuitPoints);j.put("laps",circuitLaps);j.put("best_seconds_estimate",lapBest>0?lapBest:JSONObject.NULL);j.put("reverse_reference",reverseRoute);j.put("reference_route_seconds_estimate",routeResult>=0?routeResult:JSONObject.NULL);j.put("note","Opt-in GPS only; raw route contains location. Lap estimates require manually verified gate; no official timing.");return j;
