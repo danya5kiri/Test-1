@@ -49,7 +49,7 @@ public final class MainActivity extends Activity {
     private boolean updatePending=false, updateChecking=false;
     private int page=0,cockpit=0;
     private Button trackNav;
-    private boolean moduleG=false,moduleLive=false;
+    private boolean moduleG=false,moduleLive=true;
     private int techSheet=0;
     // Derived G values; no simulated readings. GPS course is only reliable in motion.
     private volatile double gLong=Double.NaN,gLat=Double.NaN;
@@ -61,25 +61,59 @@ public final class MainActivity extends Activity {
     private double dragPrev=-1,dragDist=0,dragResult=-1,dragMaxGap=0;
     private long dragPrevAt=0,dragStart=0;
     private boolean dragReady=false;
-    private final String[] dragNames={"0–100","100–200","403 м"};
+    private final String[] dragNames={"0–100","100–200","1/4 mi","0–60 mph","60–130 mph","1/8 mi","1/2 mi","403 м"};
+    private final double[] dragStarts={1,100,1,1,96.56064,1,1,1};
+    private final double[] dragGoals={100,200,402.336,96.56064,209.21472,201.168,804.672,403};
+    private final boolean[] dragDistance={false,false,true,false,false,true,true,true};
+    private volatile JSONArray trackHistory=new JSONArray();
+    private volatile JSONObject trackBests=new JSONObject();
+    private int reportIndex=-1;
+    private double dragPeak=0;
+    private JSONArray dragTrace=new JSONArray();
+    private final double[] splitSpeeds={60,96.56064,100,160,200,209.21472};
+    private final double[] splitDistances={201.168,402.336,804.672};
+    private final boolean[] splitSeen=new boolean[9];
+    private String recordKey(String mode,String track,String gate,int direction){return mode.equals("LAP")?"LAP:"+track+":"+gate+":"+direction:mode;}
+    private String timeLabel(double seconds){return seconds>0?fmt(seconds,2)+" s":"—";}
+    private double bestFor(String mode){return trackBests.optDouble(mode,-1);}
+    private String lapRecordLabel(){String prefix="LAP:"+circuitTrack+":";double best=-1;JSONObject b=trackBests;for(Iterator<String> it=b.keys();it.hasNext();){String k=it.next();double v=b.optDouble(k,-1);if(k.startsWith(prefix)&&v>0&&(best<0||v<best))best=v;}return timeLabel(best);}
+    private void saveTrackResult(String mode,double sec,JSONObject details){
+        if(!Double.isFinite(sec)||sec<=0)return;
+        synchronized(lastTrackLock){try{
+                JSONObject entry=new JSONObject(details.toString());entry.put("mode",mode);entry.put("seconds_estimate",sec);entry.put("unix_ms",System.currentTimeMillis());
+                String key=recordKey(mode,entry.optString("track",""),entry.optString("gate",""),entry.optInt("direction",0));JSONObject bests=new JSONObject(trackBests.toString());double previous=bests.optDouble(key,-1);
+                boolean record=previous<0||sec<previous;entry.put("category_best",record?sec:previous);entry.put("new_record",record);
+                if(record)bests.put(key,sec);
+                JSONArray history=new JSONArray();JSONArray old=trackHistory;
+                for(int i=Math.max(0,old.length()-299);i<old.length();i++)history.put(old.optJSONObject(i));history.put(entry);
+                trackBests=bests;trackHistory=history;lastTrack=new LastTrack(mode,sec);
+                getPreferences(MODE_PRIVATE).edit().putString("last_track_mode",mode).putString("last_track_seconds",Double.toString(sec)).putString("track_history_v2",history.toString()).putString("track_bests_v2",bests.toString()).apply();
+            }catch(Exception ignored){}
+        }
+    }
+    private void markSplits(double from,double to,double d0,double d1,long t0,long t1){
+        try{for(int i=0;i<9;i++){
+                double a=i<6?from:d0,b=i<6?to:d1,target=i<6?splitSpeeds[i]:splitDistances[i-6];
+                if(!splitSeen[i]&&b>a&&a<target&&b>=target){
+                    double f=(target-a)/(b-a),sec=(t0+f*(t1-t0)-dragStart)/1000.0;
+                    if(sec>=0){JSONObject q=new JSONObject();q.put("label",i<6?(i==1?"60 mph":i==5?"130 mph":fmt(target,0)+" km/h"):(i==6?"1/8 mi":i==7?"1/4 mi":"1/2 mi"));q.put("seconds",sec);q.put("kmh",from+(to-from)*f);dragTrace.put(q);splitSeen[i]=true;}
+                }
+            }}catch(Exception ignored){}
+    }
     private static final class LastTrack {
         final String mode; final double seconds;
         LastTrack(String m,double s){mode=m;seconds=s;}
     }
     private volatile LastTrack lastTrack=null;
     private final Object lastTrackLock=new Object();
-    private void saveLastTrack(String mode,double seconds){
-        if(!Double.isFinite(seconds)||seconds<=0)return;
-        synchronized(lastTrackLock){
-            lastTrack=new LastTrack(mode,seconds);
-            getPreferences(MODE_PRIVATE).edit().putString("last_track_mode",mode).putString("last_track_seconds",Double.toString(seconds)).apply();
-        }
-    }
+    private void saveLastTrack(String mode,double seconds){saveTrackResult(mode,seconds,new JSONObject());}
     private void restoreLastTrack(){
         try{
             String m=getPreferences(MODE_PRIVATE).getString("last_track_mode","");
             double v=Double.parseDouble(getPreferences(MODE_PRIVATE).getString("last_track_seconds","-1"));
             if((m.equals("LAP")||Arrays.asList(dragNames).contains(m))&&Double.isFinite(v)&&v>0)lastTrack=new LastTrack(m,v);
+            trackHistory=new JSONArray(getPreferences(MODE_PRIVATE).getString("track_history_v2","[]"));
+            trackBests=new JSONObject(getPreferences(MODE_PRIVATE).getString("track_bests_v2","{}"));
         }catch(Exception ignored){}
     }
     private final JSONArray dragResults=new JSONArray();
@@ -101,21 +135,22 @@ public final class MainActivity extends Activity {
         }else gLongAt=0;
         synchronized(dragLock){
             if(dragMode==0)return;
+            int mode=dragMode-1;double limit=dragStarts[mode],goal=dragGoals[mode];boolean distance=dragDistance[mode];
             if(dragPrevAt>0&&(now<=dragPrevAt||now-dragPrevAt>1500)){dragState="Прерван: разрыв CAN";dragMode=0;return;}
-            if(dragMode==2){if(kmh<97)dragReady=true;}else if(kmh<=1)dragReady=true;
-            if(dragPrevAt>0&&dragReady&&dragStart==0){
-                double limit=dragMode==2?100:1;
-                if(dragPrev<=limit&&kmh>limit){double f=(limit-dragPrev)/(kmh-dragPrev);dragStart=dragPrevAt+Math.round(f*(now-dragPrevAt));dragDist=0;dragState="Замер идёт";dragMaxGap=now-dragPrevAt;
-                    dragDist=(limit+kmh)/7.2*(now-dragStart)/1000.0;
-                }
+            if(kmh<=limit)dragReady=true;
+            if(dragPrevAt>0&&dragReady&&dragStart==0&&dragPrev<=limit&&kmh>limit){
+                double f=(limit-dragPrev)/(kmh-dragPrev);dragStart=dragPrevAt+Math.round(f*(now-dragPrevAt));
+                dragDist=(limit+kmh)/7.2*(now-dragStart)/1000.0;dragMaxGap=now-dragPrevAt;dragPeak=kmh;dragState="Замер идёт";
+                markSplits(limit,kmh,0,dragDist,dragStart,now);
             }else if(dragStart>0&&dragPrevAt>0){
-                double step=(dragPrev+kmh)/7.2*(now-dragPrevAt)/1000.0,goal=dragMode==2?200:100;
-                dragMaxGap=Math.max(dragMaxGap,now-dragPrevAt);
-                double f=-1;
-                if(dragMode==3&&step>0&&dragDist+step>=403)f=(403-dragDist)/step;
-                else if(dragMode!=3&&dragPrev<goal&&kmh>=goal&&kmh>dragPrev)f=(goal-dragPrev)/(kmh-dragPrev);
-                if(f>=0&&f<=1){dragResult=(dragPrevAt+f*(now-dragPrevAt)-dragStart)/1000.0;dragState="Результат: "+fmt(dragResult,2)+" с • оценка CAN";
-                    try{JSONObject q=row("track_measurement");q.put("mode",dragNames[dragMode-1]);q.put("seconds_estimate",dragResult);q.put("max_sample_gap_ms",dragMaxGap);q.put("source","CAN speed; interpolation; start 1 km/h for 0-100 and 403 m");dragResults.put(q);enqueue(q);saveLastTrack(dragNames[dragMode-1],dragResult);}catch(Exception ignored){}dragMode=0;
+                double step=(dragPrev+kmh)/7.2*(now-dragPrevAt)/1000.0;dragMaxGap=Math.max(dragMaxGap,now-dragPrevAt);
+                double f=-1;if(distance&&step>0&&dragDist+step>=goal)f=(goal-dragDist)/step;
+                else if(!distance&&dragPrev<goal&&kmh>=goal&&kmh>dragPrev)f=(goal-dragPrev)/(kmh-dragPrev);
+                double endFrac=f>=0&&f<=1?f:1,finishKmh=dragPrev+(kmh-dragPrev)*endFrac;long finishAt=dragPrevAt+Math.round(endFrac*(now-dragPrevAt));
+                dragPeak=Math.max(dragPeak,finishKmh);markSplits(dragPrev,finishKmh,dragDist,dragDist+step*endFrac,dragPrevAt,finishAt);
+                if(f>=0&&f<=1){
+                    dragResult=(dragPrevAt+f*(now-dragPrevAt)-dragStart)/1000.0;dragState="Результат: "+fmt(dragResult,2)+" с • оценка CAN";
+                    try{JSONObject q=row("track_measurement");q.put("mode",dragNames[mode]);q.put("seconds_estimate",dragResult);q.put("max_sample_gap_ms",dragMaxGap);q.put("start_kmh",limit);q.put("finish_kmh",finishKmh);q.put("max_kmh",dragPeak);q.put("distance_m",distance?goal:dragDist+step*f);q.put("splits",dragTrace);q.put("source","CAN speed; interpolation; no rollout; standing starts from 1 km/h");dragResults.put(q);enqueue(q);saveTrackResult(dragNames[mode],dragResult,q);}catch(Exception ignored){}dragMode=0;
                 }else{dragDist+=step;if(kmh<1||now-dragStart>120000){dragMode=0;dragState="Прерван: остановка / тайм-аут";}}
             }
             dragPrev=kmh;dragPrevAt=now;
@@ -123,9 +158,9 @@ public final class MainActivity extends Activity {
     }
     private void armDrag(int mode){
         if(!recording||lastSpeedTime==0||SystemClock.elapsedRealtime()-lastSpeedTime>2000||speedEstimate!=0){Toast.makeText(this,"Настройка только на стоянке при CAN 0 км/ч",Toast.LENGTH_LONG).show();return;}
-        dialog().setTitle("TRACK • "+dragNames[mode-1]).setMessage("Только закрытая площадка. Экспериментальный замер по скорости CAN; не сертифицированный хронометраж. Старт автоматически по порогу скорости, 0–100 и 403 м от 1 км/ч. Не управляйте экраном в движении.").setNegativeButton("Отмена",null).setPositiveButton("Закрытая площадка / START",(d,w)->{
+        dialog().setTitle("TRACK • "+dragNames[mode-1]).setMessage("Только закрытая площадка. Экспериментальный замер по скорости CAN; не сертифицированный хронометраж. Старт автоматически по порогу скорости; с места от 1 км/ч. Не эквивалент Dragy/GNSS 10 Гц. Не управляйте экраном в движении.").setNegativeButton("Отмена",null).setPositiveButton("Закрытая площадка / START",(d,w)->{
             if(!recording||speedEstimate!=0||SystemClock.elapsedRealtime()-lastSpeedTime>2000)return;
-            synchronized(dragLock){dragMode=mode;dragState=mode==2?"Ожидание пересечения 100 км/ч":"Ожидание начала движения";dragPrev=-1;dragPrevAt=dragStart=0;dragDist=0;dragResult=-1;dragReady=false;}
+            synchronized(dragLock){dragMode=mode;dragState=dragStarts[mode-1]>1?"Ожидание "+fmt(dragStarts[mode-1],1)+" км/ч":"Ожидание начала движения";dragPrev=-1;dragPrevAt=dragStart=0;dragDist=0;dragResult=-1;dragReady=false;dragPeak=0;dragTrace=new JSONArray();Arrays.fill(splitSeen,false);}
         }).show();
     }
     private void cancelDrag(){synchronized(dragLock){if(dragMode!=0){dragState="Замер остановлен";dragMode=0;}}}
@@ -169,6 +204,12 @@ public final class MainActivity extends Activity {
         for(int i=routeIndex+1;i<Math.min(n,routeIndex+12);i++){double k=routeDist(l,i);if(k<d&&k<20){d=k;best=i;}}
         if(d>45){routeIndex=-1;routeRunStart=0;return;}
         routeIndex=best;if(best==n-1&&t-routeRunStart>3000)routeResult=(t-routeRunStart)/1000.0;
+    }
+    private void showTrackHistory(){
+        if(recording&&speedEstimate!=0){Toast.makeText(this,"История на стоянке",Toast.LENGTH_SHORT).show();return;}
+        JSONArray h=trackHistory;int n=h.length();if(n==0){dialog().setTitle("TRACK HISTORY").setMessage("Нет завершённых измерений").setPositiveButton("OK",null).show();return;}
+        String[] items=new String[n];for(int i=0;i<n;i++){JSONObject q=h.optJSONObject(n-1-i);items[i]=q.optString("mode")+"   "+timeLabel(q.optDouble("seconds_estimate",-1))+(q.optBoolean("new_record")?" • PB":"");}
+        dialog().setTitle("TRACK HISTORY • estimates").setItems(items,(d,i)->{reportIndex=n-1-i;selectPage(11);}).setNegativeButton("Закрыть",null).show();
     }
     private void trackActions(){
         if(recording&&(lastSpeedTime==0||speedEstimate!=0||SystemClock.elapsedRealtime()-lastSpeedTime>2000)){Toast.makeText(this,"Настройка на стоянке",Toast.LENGTH_SHORT).show();return;}
@@ -578,17 +619,17 @@ public final class MainActivity extends Activity {
         theme.setText("");
         theme.setContentDescription(night?"Включить дневную тему":"Включить ночную тему");
         for(Button v:new Button[]{instruments,menu,trackNav,technical,stop,update,theme}){
-            boolean active=(v==instruments&&page==0)||(v==menu&&page!=0&&page!=7&&page!=6)||(v==trackNav&&page==6)||(v==technical&&page==7);
+            boolean active=(v==instruments&&page==0)||(v==menu&&page!=0&&page!=7&&page!=6&&page!=11)||(v==trackNav&&(page==6||page==11))||(v==technical&&page==7);
             int color=(active||v==stop)?(night?0xffff344c:0xffc91632):(night?0xffe6e9ee:0xff19202a);
-            v.setTextColor(color);
-            v.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(night?0x22ffffff:0x18000000),null,new android.graphics.drawable.ColorDrawable(0xffffffff)));
+            v.setTextColor(active?0xffffffff:color);
+            v.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(night?0x22ffffff:0x18000000),active?new android.graphics.drawable.ColorDrawable(night?0xffa90d29:0xffc91632):new android.graphics.drawable.ColorDrawable(night?0xff111216:0xfff1f3f5),new android.graphics.drawable.ColorDrawable(0xffffffff)));
             if(v==theme){ThemeGlyph glyph=new ThemeGlyph(night,night?0xfff0f2f4:0xff20242b);v.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(night?0x22ffffff:0x18000000),glyph,new android.graphics.drawable.ColorDrawable(0xffffffff)));}
         }
         navBar.setBackground(new NavRail());dashboard.invalidate();
     }
     private final class NavRail extends android.graphics.drawable.Drawable {
         final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
-        @Override public void draw(Canvas c){Rect b=getBounds();float w=b.width(),h=b.height();float left=dp(8),right=w-dp(8),cell=(right-left-dp(54))/6f;int a=page==0?0:page==7?3:page==6?2:1;float cx=left+(a+.5f)*cell;
+        @Override public void draw(Canvas c){Rect b=getBounds();float w=b.width(),h=b.height();float left=dp(8),right=w-dp(8),cell=(right-left-dp(54))/6f;int a=page==0?0:page==7?3:(page==6||page==11)?2:1;float cx=left+(a+.5f)*cell;
             p.setShader(null);p.setColor(night?0xff34373d:0xffc7cbd0);p.setStrokeWidth(1);c.drawLine(left,1,right,1,p);
             for(int i=1;i<=6;i++){float x=left+i*cell;p.setColor(night?0xffff344c:0xffc91632);c.drawLine(x+4,h*.23f,x-4,h*.76f,p);}
             p.setShader(new LinearGradient(cx-cell*.5f,0,cx+cell*.5f,0,new int[]{0x00ff253d,0x55ff253d,0x00ff253d},null,Shader.TileMode.CLAMP));c.drawRect(cx-cell*.5f,h-9,cx+cell*.5f,h,p);p.setShader(null);p.setColor(night?0xffff263e:0xffc91632);p.setStrokeWidth(dp(2));c.drawLine(cx-cell*.29f,h-4,cx+cell*.29f,h-4,p);
@@ -954,7 +995,7 @@ public final class MainActivity extends Activity {
         private int ink,muted,red,edge,base,panel,accent;
         private float swipeX,swipeY;
         private float viewScale=1,offsetX,offsetY;
-        private final Bitmap civicProfile=loadArt("civic_fk7_profile.webp"), rearProfile=loadArt("civic_fk7_rear.webp"), civicDay=loadArt("civic_fk7_profile_day.webp"), rearDay=loadArt("civic_fk7_rear_day.webp");
+        private final Bitmap civicProfile=loadArt("civic_fk7_profile.webp"), rearProfile=loadArt("civic_fk7_rear.webp"), civicDay=loadArt("civic_fk7_profile_day.webp"), rearDay=loadArt("civic_fk7_rear_day.webp"), homeNight=loadArt("civic_fk7_home_night.webp"),homeDay=loadArt("civic_fk7_home_day.webp");
         private Bitmap loadArt(String name){try(InputStream in=getAssets().open(name)){return BitmapFactory.decodeStream(in);}catch(Exception e){return null;}}
         private Bitmap loadProfile(){try(InputStream in=getAssets().open("civic_fk7_profile.webp")){return BitmapFactory.decodeStream(in);}catch(Exception e){return null;}}
         Dashboard(){super(MainActivity.this);setContentDescription("Honda Performance track telemetry");}
@@ -1227,56 +1268,89 @@ public final class MainActivity extends Activity {
             fill(ink);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(.9f);c.drawPath(flag,p);p.setStyle(Paint.Style.FILL);
             c.restore();
         }
+        private void trophy(Canvas c,float x,float y,float k,int color){
+            c.save();c.translate(x,y);c.scale(k,k);fill(color);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);
+            Path cup=new Path();cup.moveTo(6,2);cup.lineTo(22,2);cup.lineTo(20,12);cup.quadTo(14,20,8,12);cup.close();c.drawPath(cup,p);
+            Path handles=new Path();handles.moveTo(6,4);handles.lineTo(1,4);handles.quadTo(1,13,9,13);handles.moveTo(22,4);handles.lineTo(27,4);handles.quadTo(27,13,19,13);c.drawPath(handles,p);p.setStyle(Paint.Style.FILL);line(c,14,17,14,24,color,3);line(c,7,25,21,25,color,3);c.restore();
+        }
+        private void sportTile(Canvas c,float x,float y,float w,float h,boolean selected){
+            Path q=new Path();q.moveTo(x+10,y);q.lineTo(x+w,y);q.lineTo(x+w-10,y+h);q.lineTo(x,y+h);q.close();
+            fill(panel);p.setShader(new LinearGradient(x,y,x+w,y+h,night?new int[]{selected?0xff650b20:0xff271218,0xff100c10,selected?0xff730d24:0xff30131c}:new int[]{selected?0xffffe2e7:0xfff8f9fa,0xffffffff,0xffffedf0},null,Shader.TileMode.CLAMP));c.drawPath(q,p);p.setShader(null);
+            p.setColor(hot());p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(selected?2:1.1f);c.drawPath(q,p);p.setStyle(Paint.Style.FILL);
+        }
         private void typeR(Canvas c,boolean rpmOk,boolean speedOk,int rev,int vel){
-            // Single dashboard: white/red swept tach, live shift lights, no header or side gauges.
-            for(int i=0;i<12;i++){float x=330+i*30;boolean active=rpmOk&&rev>=1000+i*500;int col=i<6?0xffe6c430:i<9?0xffff8c22:0xffff2345;
-                fill(active?col:edge);c.drawCircle(x,18,8,p);if(active){fill(night?0x88ffffff:0x55ffffff);c.drawCircle(x-1.4f,16.3f,3.2f,p);}}
-            // No Type R label on main dashboard.
-            l(c,"×1000 r/min",40,55,14,muted,true);
-            // Quadratic rising section, horizontal thereafter, with matching scale ticks.
             float lastX=0,lastY=0;
-            for(int i=0;i<=80;i++){float f=i/80f,xx=50+860*f,yy=45+127*(float)Math.pow(Math.max(0,1-f/.30f),2);
-                if(i>0){line(c,lastX,lastY,xx,yy,i<=70?edge:0xff7c1830,11);if(rpmOk&&i*100<=smoothRpm)line(c,lastX,lastY,xx,yy,i>70?0xffff547a:hot(),9);line(c,lastX,lastY-8,xx,yy-8,ink,1.8f);}
-                if(i%2==0){line(c,xx,yy+7,xx,yy+(i%10==0?15:11),muted,1);if(i%10==0)mid(c,String.valueOf(i/10),xx,yy+29,15,ink,true);}
+            for(int i=0;i<=80;i++){float f=i/80f,xx=80+840*f,yy=111-66*(float)Math.sin(Math.PI*f);
+                if(i>0){line(c,lastX,lastY,xx,yy,i<=65?edge:0xff8a1830,10);
+                    if(rpmOk&&i*100<=smoothRpm){int col=i<35?(night?0xfff6f7f9:0xff26303a):i<55?0xffffc326:i<65?0xffff8426:hot();line(c,lastX,lastY,xx,yy,col,8);}
+                    line(c,lastX,lastY-7,xx,yy-7,muted,1);
+                }
+                if(i%2==0){line(c,xx,yy+7,xx,yy+(i%10==0?18:11),muted,1);if(i%10==0)mid(c,String.valueOf(i/10),xx,yy+34,16,ink,true);}
                 lastX=xx;lastY=yy;
             }
-            racingNumber(c,speedOk?String.valueOf(vel):gpsFresh()?fmt(gpsKmh,0):"—",494,184,106,ink);
-            mid(c,speedOk?"km/h • CAN":gpsFresh()?"km/h • GPS":"km/h",494,205,15,muted,true);
-            racingNumber(c,rpmOk?String.valueOf(rev):"—",800,179,60,ink);mid(c,"r/min",800,201,14,muted,true);
-            homeTurns(c);
-            Path q=new Path();q.moveTo(20,224);q.lineTo(365,224);q.cubicTo(385,224,391,241,417,241);q.lineTo(576,241);q.cubicTo(604,241,611,224,635,224);q.lineTo(980,224);
-            fill(night?0x60ff163d:0x30c91632);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(8);c.drawPath(q,p);p.setColor(hot());p.setStrokeWidth(2);c.drawPath(q,p);p.setStyle(Paint.Style.FILL);
-            LastTrack recent=lastTrack;
-            finishFlag(c,25,271);
-            l(c,"LAP  ›",52,286,16,muted,true);
-            l(c,recent==null?"—":fmt(recent.seconds,2)+" s",25,323,27,ink,true);
-            l(c,recent==null?"TRACK":recent.mode.equals("LAP")?"LAST LAP":recent.mode+" • LAST",25,349,13,muted,true);
-            glowLine(c,25,358,180);
-            String[] names={"COOLANT","OIL TEMP","OUTSIDE","BOOST","STEER"};
-            String[] vals={"—","—","—","—",steerText()};String[] units={"°C","°C","°C","bar","RAW"};
-            for(int i=0;i<5;i++){float x=192+i*116;line(c,x,278,x,371,edge,1);mid(c,names[i],x+58,300,13,muted,true);mid(c,vals[i],x+58,335,28,ink,true);mid(c,units[i],x+58,351,11,muted,false);glowLine(c,x+40,363,x+76);}
-            gMeter(c,875,326,52);
-            l(c,"TRIP "+tripDistance()+" км     AVG "+consumption(101,106)+" л/100     RANGE "+remaining()+" км",25,423,13,muted,true);
-            // G-meter values have their own labels; no overlapping footer.
+            for(int i=0;i<12;i++){float x=306+i*34,y=24-13*(float)Math.sin(i*Math.PI/11);boolean active=rpmOk&&rev>=1000+i*500;
+                int col=i<4?(night?0xfff7f8fb:0xff37404b):i<7?0xffffc52b:i<9?0xffff8727:hot();
+                if(active){fill(night?0x55ffffff:0x15545454);c.drawRoundRect(x-2,y-2,x+29,y+13,5,5,p);}
+                poly(c,active?col:edge,x+4,y,x+27,y,x+23,y+10,x,y+10);
+            }
+            racingNumber(c,speedOk?String.valueOf(vel):gpsFresh()?fmt(gpsKmh,0):"—",500,210,91,ink);
+            mid(c,speedOk?"km/h • CAN":gpsFresh()?"km/h • GPS":"km/h",500,229,14,muted,true);
+            racingNumber(c,rpmOk?String.valueOf(rev):"—",158,183,57,ink);mid(c,"RPM",158,204,15,muted,true);glowLine(c,30,217,270);
+            l(c,"RANGE",30,252,13,muted,true);l(c,remaining()+" km",30,281,28,ink,true);fadedRule(c,30,293,270);
+            l(c,"TRIP A",30,316,13,muted,true);l(c,tripDistance()+" km",30,342,26,ink,true);fadedRule(c,30,354,270);
+            l(c,"AVG",30,378,13,muted,true);l(c,consumption(101,106)+" l/100",30,402,23,ink,true);
+            art(c,night?(homeNight!=null?homeNight:civicProfile):(homeDay!=null?homeDay:civicDay),285,237,430,121);
+            mid(c,"STEER RAW",866,153,13,muted,true);racingNumber(c,steerText(),866,191,35,ink);glowLine(c,755,208,970);
+            gMeter(c,866,302,59);
+            sportTile(c,290,365,430,69,true);
+            fill(hot());c.drawRoundRect(305,378,351,421,5,5,p);trophy(c,313,385,1.05f,Color.WHITE);
+            l(c,"LAP",361,407,23,ink,true);line(c,430,377,430,423,edge,1);
+            LastTrack recent=lastTrack;String mode=recent==null?"LAST RESULT":recent.mode.equals("LAP")?"LAST LAP":recent.mode;
+            l(c,mode,443,388,13,muted,true);l(c,recent==null?"—":timeLabel(recent.seconds),443,416,29,ink,true);
+            text(c,"›",700,409,29,hot(),true,Paint.Align.RIGHT);
         }
         private void art(Canvas c,Bitmap b,float x,float y,float w,float h){if(b==null)return;float k=Math.min(w/b.getWidth(),h/b.getHeight());float ww=b.getWidth()*k,hh=b.getHeight()*k;fill(Color.WHITE);p.setFilterBitmap(true);c.drawBitmap(b,null,new RectF(x+(w-ww)/2,y+(h-hh)/2,x+(w+ww)/2,y+(h+hh)/2),p);p.setFilterBitmap(false);}
         private void chip(Canvas c,String name,float x,float y,float w,boolean active){fill(active?(night?0xff46101c:0xffffdce4):panel);c.drawRoundRect(x,y,x+w,y+32,7,7,p);fill(hot());p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1);c.drawRoundRect(x,y,x+w,y+32,7,7,p);p.setStyle(Paint.Style.FILL);mid(c,name,x+w/2,y+21,13,ink,true);}
+        private void speedIcon(Canvas c,float x,float y,int color){
+            fill(color);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2.2f);c.drawArc(x,y,x+30,y+30,180,180,false,p);p.setStyle(Paint.Style.FILL);line(c,x+15,y+15,x+24,y+6,color,2);c.drawCircle(x+15,y+15,2.4f,p);
+        }
+        private void trackTile(Canvas c,int i,float x,float y,float w,float h){
+            boolean active=dragMode==i+1||(i==8&&circuitActive);sportTile(c,x,y,w,h,active);
+            if(i==8||i==9){if(i==8)finishFlag(c,x+13,y+11);else trophy(c,x+12,y+10,.85f,ink);}
+            else if(i==2||i==5||i==6||i==7)finishFlag(c,x+13,y+11);else speedIcon(c,x+12,y+12,ink);
+            String name=i<8?dragNames[i]:i==8?"CIRCUIT":"REPORT";
+            String unit=i==0||i==1?"km/h":i==3||i==4?"mph":i==2?"402.336 m":i==5?"201.168 m":i==6?"804.672 m":i==7?"LEGACY":i==8?"GPS / LAP":"HISTORY";
+            mid(c,name,x+w*.63f,y+24,18,ink,true);mid(c,unit,x+w*.63f,y+42,11,muted,true);
+        }
         private void newTrack(Canvas c,boolean rpmOk,boolean speedOk,int rev,int vel){
-            l(c,"TRACK",30,86,32,hot(),true);l(c,circuitTrack,30,110,15,ink,true);
-            text(c,(speedOk?vel+" km/h":"— km/h")+"    /    "+(rpmOk?rev+" RPM":"— RPM"),972,87,22,ink,true,Paint.Align.RIGHT);
-            glowLine(c,30,121,970);
-            flatMetric(c,"ДЛИНА МАРШРУТА",referenceLength>0?fmt(referenceLength/1000,2):"—","км • GPS",30,145);
-            flatMetric(c,"BEST LAP",lapLabel(),"оценка",205,145);
-            flatMetric(c,"КРУГОВ",String.valueOf(circuitLaps.length()),"GPS gate",30,225);
-            flatMetric(c,"ПРОЕЗД",routeResult>=0?fmt(routeResult,2):"—","сек • по маршруту",205,225);
-            l(c,(circuitActive?"GPS REC":"GPS OFF")+" • "+(lastGpsAccuracy>=0?fmt(lastGpsAccuracy,1)+" м":"—"),30,300,13,muted,true);
-            l(c,reverseRoute?"ОБРАТНОЕ НАПРАВЛЕНИЕ":"ПРЯМОЕ НАПРАВЛЕНИЕ",30,320,13,hot(),true);
-            route(c,390,133,575,180);
-            if(referenceRoute.length()>0)mid(c,"GPS REF • "+(routeIndex>=0?(routeIndex+1)+"/"+referenceRoute.length():"ожидание"),680,325,12,muted,true);
-            glowLine(c,25,337,975);
-            chip(c,"0–100",25,346,175,false);chip(c,"100–200",216,346,175,false);chip(c,"403 м",407,346,175,false);chip(c,"ТРАССА / GPS",598,346,210,circuitActive);chip(c,"+ СВОЯ",824,346,151,false);
+            l(c,circuitTrack,20,78,18,ink,true);
+            text(c,(speedOk?vel+" km/h":"— km/h")+"   /   "+(rpmOk?rev+" RPM":"— RPM"),980,78,20,ink,true,Paint.Align.RIGHT);
+            sportTile(c,18,91,310,197,false);
+            fill(hot());c.drawRoundRect(32,101,63,131,4,4,p);trophy(c,35,104,.82f,Color.WHITE);l(c,"LAP / RECORD",73,123,20,ink,true);
+            l(c,"BEST LAP • ТРАССА",33,144,12,muted,true);l(c,lapRecordLabel(),33,175,29,ink,true);
+            fadedRule(c,33,186,310);
+            for(int i=0;i<4;i++){int mode=new int[]{0,3,1,2}[i];float yy=203+i*21;l(c,dragNames[mode],33,yy,13,muted,true);text(c,timeLabel(bestFor(dragNames[mode])),306,yy,15,ink,true,Paint.Align.RIGHT);}
+            route(c,347,90,630,197);
+            for(int i=0;i<10;i++)trackTile(c,i,18+(i%5)*194,298+(i/5)*64,188,57);
             String state; synchronized(dragLock){state=dragState;}
-            l(c,state,30,407,15,ink,true);l(c,"Замеры CAN • закрытая трасса • не сертифицированный хронометраж",30,429,11,muted,false);
+            l(c,state,22,437,13,muted,true);text(c,"CAN / GPS • ESTIMATE",978,437,11,hot(),true,Paint.Align.RIGHT);
+        }
+        private void reportScreen(Canvas c){
+            JSONArray h=trackHistory;int n=h.length(),i=reportIndex<0?n-1:Math.max(0,Math.min(n-1,reportIndex));JSONObject q=h.optJSONObject(i);
+            sportTile(c,300,75,675,78,true);fill(hot());c.drawRoundRect(315,88,361,135,5,5,p);trophy(c,323,96,1.05f,Color.WHITE);
+            l(c,q==null?"TRACK REPORT":q.optString("mode")+" / REPORT",374,99,15,muted,true);
+            l(c,q==null?"—":timeLabel(q.optDouble("seconds_estimate",-1)),374,136,35,ink,true);
+            text(c,q!=null&&q.optBoolean("new_record")?"PERSONAL BEST":"LAST RESULT",953,128,15,hot(),true,Paint.Align.RIGHT);
+            l(c,"SESSION TIMELINE",24,83,15,ink,true);
+            JSONArray splits=q==null?null:q.optJSONArray("splits");int count=splits==null?0:Math.min(7,splits.length());
+            float last=112;for(int j=0;j<count+2;j++){float yy=112+j*29;line(c,35,last,35,yy,edge,2);fill(j==count+1?hot():ink);c.drawCircle(35,yy,5,p);String name=j==0?"START":j==count+1?"FINISH":splits.optJSONObject(j-1).optString("label");String value=j==0?"0.00 s":j==count+1?(q==null?"—":timeLabel(q.optDouble("seconds_estimate",-1))):timeLabel(splits.optJSONObject(j-1).optDouble("seconds",-1));l(c,name,51,yy+5,13,ink,true);text(c,value,284,yy+5,13,muted,true,Paint.Align.RIGHT);last=yy;}
+            flatMetric(c,"CATEGORY RECORD",q==null?"—":timeLabel(q.optDouble("category_best",-1)),"CAN / GPS • estimate",315,174);
+            flatMetric(c,"MAX SPEED",q!=null&&q.has("max_kmh")?fmt(q.optDouble("max_kmh"),1):"—","km/h",550,174);
+            flatMetric(c,"CAN SAMPLE GAP",q!=null&&q.has("max_sample_gap_ms")?fmt(q.optDouble("max_sample_gap_ms"),0):"—","ms",780,174);
+            if(q!=null&&"LAP".equals(q.optString("mode"))){mid(c,q.optString("track"),640,249,15,ink,true);mid(c,"GPS • "+fmt(q.optDouble("distance_m_estimate",0),0)+" m • маршрут в ZIP",640,271,13,muted,true);}
+            else if(q!=null){double dist=q.optDouble("distance_m",0);line(c,330,264,947,264,edge,10);line(c,330,264,947,264,hot(),4);finishFlag(c,920,238);l(c,"START",330,290,13,muted,true);text(c,dist>0?fmt(dist,1)+" m":"FINISH",947,290,13,muted,true,Paint.Align.RIGHT);}
+            l(c,n==0?"Нет сохранённых замеров":"Запись "+(i+1)+" / "+n+" • "+(q==null?"":q.optString("source","оценка")),25,375,13,muted,true);
+            String[] buttons={"‹ PREV","NEXT ›","HISTORY","BACK"};for(int j=0;j<4;j++){sportTile(c,20+j*244,391,234,43,false);mid(c,buttons[j],137+j*244,418,16,ink,true);}
         }
         private void technicalScreen(Canvas c){
             l(c,"OIL LIFE",552,80,14,muted,true);racingNumber(c,oilLabel(),758,111,35,ink);
@@ -1290,13 +1364,13 @@ public final class MainActivity extends Activity {
         private void moduleScreen(Canvas c,boolean rpmOk,int rev){
             freeAction(c,"3D",310,62,185,!moduleG);freeAction(c,"G-METER",505,62,185,moduleG);
             if(moduleG)gMeter(c,500,219,91);else art(c,!night&&rearDay!=null?rearDay:rearProfile,275,100,450,258);
-            String[] a=moduleLive?new String[]{"RPM","TRIP A","AVG","RANGE","STEER","FUEL RAW"}:new String[]{"COOLANT","OIL TEMP","OIL PRESS","OUTSIDE","INTAKE TEMP","BOOST"};
-            String[] b=moduleLive?new String[]{rpmOk?String.valueOf(rev):"—",tripDistance(),consumption(101,106),remaining(),steerText(),fuelRawText()}:new String[]{"—","—","—","—","—","—"};
-            String[] u=moduleLive?new String[]{"r/min","km","l/100 km","km","raw","raw"}:new String[]{"°C","°C","kPa","°C","°C","bar"};
+            String[] a={"RPM","TRIP A","AVG","RANGE","STEER RAW","FUEL RAW"};
+            String[] b={rpmOk?String.valueOf(rev):"—",tripDistance(),consumption(101,106),remaining(),steerText(),fuelRawText()};
+            String[] u={"r/min","km","l/100 km","km","raw","raw"};
             for(int i=0;i<6;i++){float xx=i<3?30:735,yy=115+(i%3)*78;l(c,a[i],xx,yy,15,muted,true);racingNumber(c,b[i],xx+104,yy+40,36,ink);text(c,u[i],xx+230,yy+40,12,muted,false,Paint.Align.RIGHT);fadedRule(c,xx,yy+57,xx+230);}
-            freeAction(c,moduleLive?"‹ ENGINE DATA":"LIVE DATA  ›",30,355,210,true);freeAction(c,"FUEL / TRIP  ›",760,355,210,false);
+            freeAction(c,"TRIP / STATS  ›",30,355,210,true);freeAction(c,"FUEL / TRIP  ›",760,355,210,false);
             fadedRule(c,20,397,980);
-            String[] names={"BOOST LAB","OEM / DEEP","BOOST TRACE","GPS / G-METER","DATA LOG"};
+            String[] names={"TRIP","FUEL","ENGINEERING","GPS / G-METER","DATA LOG"};
             for(int i=0;i<5;i++){freeAction(c,names[i],20+i*194,404,182,false);if(i>0)line(c,14+i*194,408,8+i*194,433,hot(),1.2f);}
         }
         @Override public boolean onTouchEvent(android.view.MotionEvent e){
@@ -1304,14 +1378,14 @@ public final class MainActivity extends Activity {
             if(e.getAction()!=android.view.MotionEvent.ACTION_UP)return true;
             float x=(e.getX()-offsetX)/viewScale,y=(e.getY()-offsetY)/viewScale;
             if(x<0||x>1000||y<0||y>445)return true;
-            if(page==0){if(x>=15&&x<192&&y>=265&&y<=375)selectPage(6);else if(y>395&&x>730)configureSpeedGps();performClick();return true;}
+            if(page==0){if(x>=290&&x<=720&&y>=365&&y<=434)selectPage(6);performClick();return true;}
             if(page==3){
                 if(y>=60&&y<=97&&x>=310&&x<=690)moduleG=x>=500;
-                else if(y>=350&&y<394){if(x<260)moduleLive=!moduleLive;else if(x>735)selectPage(4);}
-                else if(y>=399){int i=Math.min(4,Math.max(0,(int)((x-20)/194)));if(i==0||i==2)selectPage(8);if(i==1)selectPage(10);if(i==3)configureSpeedGps();if(i==4)selectPage(5);}
+                else if(y>=350&&y<394){if(x<260)selectPage(1);else if(x>735)selectPage(4);}
+                else if(y>=399){int i=Math.min(4,Math.max(0,(int)((x-20)/194)));if(i==0)selectPage(1);if(i==1)selectPage(4);if(i==2)showMenu();if(i==3)configureSpeedGps();if(i==4)selectPage(5);}
             }else if(page==4&&y>=375){if(x<500)showFuel();else exportFuel();}
             else if(page==5&&y>=355){if(x<500)chooseBundle();else showMenu();}
-            else if(page==6){if(y>=340&&y<=382){if(x<205)armDrag(1);else if(x<400)armDrag(2);else if(x<590)armDrag(3);else if(x<820)trackActions();else if(!circuitActive&&speedEstimate==0)addTrack();}else if(y>=390)trackActions();}
+            else if(page==6){if(y>=298&&y<419&&x>=18){int i=Math.min(4,(int)((x-18)/194))+(y>=362?5:0);if(i<8)armDrag(i+1);else if(i==8)trackActions();else{reportIndex=-1;selectPage(11);}}else if(y>=91&&y<288&&x<328){reportIndex=-1;selectPage(11);}}else if(page==11){if(y>=391){int i=Math.min(3,(int)(x/244));if(i==3)selectPage(6);else if(i==2)showTrackHistory();else{int n=trackHistory.length(),p=reportIndex<0?n-1:reportIndex;reportIndex=Math.max(0,Math.min(n-1,p+(i==0?-1:1)));}}}
             else if(page==8){if(y>=92&&y<120&&x>=700)selectPage(9);else if(y>=92&&y<120&&x>=550)selectPage(10);else if(y>=350&&y<397){if(x<600)startBoostTest();else boostReference();}}
             else if((page==9||page==10)&&y>=395)selectPage(8);
             else if(page==7){if(y>=397){if(x<225)techSheet=1-techSheet;else if(x<500)editTechOdo();else configureSpeedGps();}else if(x<535&&y>=60&&y<378){int i=Math.max(0,Math.min(5,(int)((y-64)/50)))+techSheet*6;techEdit(i);}}
@@ -1327,9 +1401,9 @@ public final class MainActivity extends Activity {
             int rev=rpmEstimate,vel=speedEstimate;if(rpmOk){float step=Math.min(1f,Math.max(.08f,(now-drawTime)/150f));smoothRpm=smoothRpm<0?rev:smoothRpm+(rev-smoothRpm)*step;}else smoothRpm=-1;drawTime=now;
             if(page!=0){
             poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
-            l(c,page==3?"MODULES":page==6?"TRACK":page==7?"TECHNICAL":"FK7 / TELEMETRY",47,30,24,ink,true);l(c,"FK7   /   "+(page==1?"TRIP":page==2?"DIAGNOSTICS":page==4?"FUEL":page==5?"LOGS":page==6?"TRACK":page==7?"TECHNICAL":page==8?"BOOST":page==9?"OEM CHANNELS":page==10?"DEEP TELEMETRY":"MODULES"),49,46,12,muted,true);
+            l(c,"HONDA | Performance 2.0",47,25,20,ink,true);l(c,"CIVIC FK7   /   "+(page==1?"TRIP":page==2?"DIAGNOSTICS":page==4?"FUEL":page==5?"LOGS":(page==6||page==11)?"TRACK":page==7?"TECHNICAL":page==8?"BOOST":page==9?"OEM CHANNELS":page==10?"DEEP TELEMETRY":"MODULES"),49,46,12,muted,true);
             text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
-            text(c,"1.8.7   /   AUTO RESEARCH",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            text(c,"2.0   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
             }
             if(page==0){
                 typeR(c,rpmOk,speedOk,rev,vel);
@@ -1370,7 +1444,7 @@ public final class MainActivity extends Activity {
                 action(c,"АРХИВЫ / ПОЧТА",35,414);action(c,"ДЕЙСТВИЯ",675,414);
             }else if(page==6){
                 newTrack(c,rpmOk,speedOk,rev,vel);
-            }else if(page==7){technicalScreen(c);}else if(page==8){boostScreen(c,rpmOk,rev);}else if(page==9){oemScreen(c);}else if(page==10){deepScreen(c);}else{moduleScreen(c,rpmOk,rev);}
+            }else if(page==11){reportScreen(c);}else if(page==7){technicalScreen(c);}else if(page==8){boostScreen(c,rpmOk,rev);}else if(page==9){oemScreen(c);}else if(page==10){deepScreen(c);}else{moduleScreen(c,rpmOk,rev);}
             c.restore();if(recording&&isShown())postInvalidateDelayed(page==0?40:250);
         }
     }
@@ -1475,7 +1549,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Civic CAN Logger 1.8.7 Auto Research");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Honda Performance 2.0 Read Only");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;startRecordingGuard();bind(g);if(foreground)startSpeedGps();});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -1855,7 +1929,7 @@ public final class MainActivity extends Activity {
         int direction=c2>0?1:-1;long cross=ta+Math.round(f*(tb-ta));
         if(lapStart==0){lapStart=cross;lapDirection=direction;lapDistance=0;return;}
         if(direction!=lapDirection||cross-lapStart<20000||lapDistance<100)return;
-        double sec=(cross-lapStart)/1000.0;JSONObject q=new JSONObject();q.put("seconds_estimate",sec);q.put("crossing_elapsed_ms",cross-started);q.put("distance_m_estimate",lapDistance);q.put("experimental",true);circuitLaps.put(q);saveLastTrack("LAP",sec);if(lapBest<0||sec<lapBest)lapBest=sec;lapStart=cross;lapDistance=0;
+        double sec=(cross-lapStart)/1000.0;JSONObject q=new JSONObject();q.put("seconds_estimate",sec);q.put("crossing_elapsed_ms",cross-started);q.put("distance_m_estimate",lapDistance);q.put("experimental",true);circuitLaps.put(q);JSONObject entry=new JSONObject(q.toString());entry.put("track",recordedTrack);entry.put("gate",circuitGate.toString());entry.put("direction",direction);entry.put("source","GPS gate; estimated");saveTrackResult("LAP",sec,entry);if(lapBest<0||sec<lapBest)lapBest=sec;lapStart=cross;lapDistance=0;
     }
     private JSONObject circuitReport()throws JSONException{
         JSONObject j=new JSONObject();j.put("track",recordedTrack);j.put("gate",circuitGate==null?JSONObject.NULL:circuitGate);j.put("points",circuitPoints);j.put("laps",circuitLaps);j.put("best_seconds_estimate",lapBest>0?lapBest:JSONObject.NULL);j.put("reverse_reference",reverseRoute);j.put("reference_route_seconds_estimate",routeResult>=0?routeResult:JSONObject.NULL);j.put("note","Opt-in GPS only; raw route contains location. Lap estimates require manually verified gate; no official timing.");return j;
