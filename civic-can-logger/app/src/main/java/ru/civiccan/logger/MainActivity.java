@@ -47,6 +47,7 @@ public final class MainActivity extends Activity {
     private Button menu, theme, fuel, instruments, trip, diagnostics, update;
     private static final int PICK_UPDATE=84;
     private boolean updatePending=false, updateChecking=false;
+    private HondaCloudSync cloud;
     private int page=0,cockpit=0;
     private Button trackNav;
     private boolean moduleG=false,moduleLive=true;
@@ -597,6 +598,7 @@ public final class MainActivity extends Activity {
     private Button btn(String s,Runnable r){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setOnClickListener(v->r.run());return b;}
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        cloud=new HondaCloudSync(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON|WindowManager.LayoutParams.FLAG_FULLSCREEN);
         immersive();
         restoreInitialLedger();applyTechnicalBaseline();restoreLastTrack();night=getPreferences(MODE_PRIVATE).getBoolean("night",true);cockpit=Math.max(0,Math.min(1,getPreferences(MODE_PRIVATE).getInt("cockpit",0)));
@@ -674,7 +676,7 @@ public final class MainActivity extends Activity {
     private void immersive(){getWindow().getDecorView().setSystemUiVisibility(5894);}
     @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)immersive();}
     private void showMenu(){
-        String[] items={"Начать запись","STOP — сохранить ZIP","Сохранить TXT","Статистика поездки","Отметка в журнале","CAN Intelligence","Эталон с приборки","Экспорт APK TEYES","BOOST Finder","Отправить ZIP на почту","Выйти","Research Lab • live UART"};
+        String[] items={"Начать запись","STOP — сохранить ZIP","Сохранить TXT","Статистика поездки","Отметка в журнале","CAN Intelligence","Эталон с приборки","Экспорт APK TEYES","BOOST Finder","Отправить ZIP на почту","Выйти","Research Lab • live UART","GitHub • Cloud Sync"};
         dialog().setTitle("Журналы • только на стоянке")
           .setMessage(status+"\nСобытий: "+events.get()+" | Пакетов: "+frames.get()+" | Потерь: "+drops.get())
           .setPositiveButton("Закрыть",null)
@@ -691,6 +693,7 @@ public final class MainActivity extends Activity {
               if(i==9)chooseBundle();
               if(i==10){if(recording)end("explicit_exit");finish();}
                if(i==11)showResearch();
+              if(i==12)showCloudSettings();
           }).show()).show();
     }
     private void showStats(){
@@ -1817,7 +1820,8 @@ public final class MainActivity extends Activity {
                     }catch(Exception e){error=e.getClass().getSimpleName()+": "+e.getMessage();bundle=null;}
                     finally{snap.delete();}
                     final File result=bundle;final String problem=error;
-                    ui.post(()->{snapshotBusy=false;if(isFinishing()||isDestroyed())return;if(result!=null){if(foreground)offerBundle(result);else Toast.makeText(this,"ZIP сохранён; CAN продолжает работу",Toast.LENGTH_LONG).show();}else if(foreground)dialog().setTitle("Ошибка ZIP").setMessage(problem+"\nИсходный журнал не удалён.").setPositiveButton("OK",null).show();});
+                    final boolean queued=result!=null&&cloud!=null&&cloud.enqueue(result);
+                    ui.post(()->{snapshotBusy=false;if(isFinishing()||isDestroyed())return;if(result!=null){if(queued)Toast.makeText(this,"ZIP в очереди GitHub. CAN продолжает работу.",Toast.LENGTH_LONG).show();else if(foreground)offerBundle(result);else Toast.makeText(this,"ZIP сохранён; CAN продолжает работу",Toast.LENGTH_LONG).show();}else if(foreground)dialog().setTitle("Ошибка ZIP").setMessage(problem+"\nИсходный журнал не удалён.").setPositiveButton("OK",null).show();});
                 });
             }catch(Exception e){ui.post(()->{snapshotBusy=false;if(foreground&&!isFinishing()&&!isDestroyed())Toast.makeText(this,"ZIP: "+e.getClass().getSimpleName(),Toast.LENGTH_LONG).show();});}
         });
@@ -1846,8 +1850,18 @@ public final class MainActivity extends Activity {
         @Override public IBinder onBind(Intent i){return null;}
         @Override public void onTaskRemoved(Intent i){stopSelf();super.onTaskRemoved(i);}
     }
+    private void showCloudSettings(){
+        if(recording&&(lastSpeedTime==0||SystemClock.elapsedRealtime()-lastSpeedTime>2000||speedEstimate!=0)){Toast.makeText(this,"Настройка только на стоянке",Toast.LENGTH_LONG).show();return;}
+        dialog().setTitle("GITHUB LOG SYNC").setMessage("Закрытый репозиторий Honda-Performance-Logs.\n"+cloud.status()+"\nПри включении STOP передаёт ZIP и отчёты, включая историю поездки и GPS, если присутствуют. Локальные копии сохраняются.").setNegativeButton("Закрыть",null).setNeutralButton(cloud.enabled()?"Отключить":"Настроить",(d,w)->{
+            if(cloud.enabled()){cloud.disable();showCloudSettings();return;}
+            EditText input=new EditText(this);input.setSingleLine(true);input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD|android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);input.setHint("Fine-grained GitHub PAT");
+            android.app.AlertDialog a=dialog().setTitle("Авторизация на устройстве").setMessage("Новый токен: только Honda-Performance-Logs, Contents Read and write. Никому не передавайте токен.").setView(input).setNegativeButton("Отмена",null).setPositiveButton("Включить",(q,j)->{
+                String value=input.getText().toString().trim();input.setText("");cloud.configure(value,problem->ui.post(()->{if(!isFinishing()&&!isDestroyed()&&foreground)Toast.makeText(this,problem==null?"Автоотправка включена":problem,Toast.LENGTH_LONG).show();}));
+            }).create();a.show();if(a.getWindow()!=null)a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }).setPositiveButton("Повторить отправку",(d,w)->{cloud.retry();Toast.makeText(this,cloud.status(),Toast.LENGTH_LONG).show();}).show();
+    }
     private void offerBundle(File zip){
-        dialog().setTitle("Пакет логов готов").setMessage(zip.getName()+"\nCAN + BOOST + BOOST TESTS + TEMP + TELEMETRY + FUEL + TECH (+ GPS при запуске), одно вложение.\n"+(recording?"Запись и приборы продолжают работу. ZIP — снимок с начала текущей сессии.\n":"")+""+(latestBundlePath==null?"Сохранён внутри приложения.":latestBundlePath)+"\nДля отправки выберите почтовое приложение.").setNegativeButton("Сохранить на устройстве",(d,w)->keepBundle(zip)).setPositiveButton("Отправить на почту",(d,w)->emailAddress(zip)).show();
+        dialog().setTitle("Пакет логов готов").setMessage(zip.getName()+"\nCAN + BOOST + BOOST TESTS + TEMP + TELEMETRY + FUEL + TECH (+ GPS при запуске), одно вложение.\n"+(recording?"Запись и приборы продолжают работу. ZIP — снимок с начала текущей сессии.\n":"")+""+(latestBundlePath==null?"Сохранён внутри приложения.":latestBundlePath)+"\nДля отправки выберите почтовое приложение.").setNegativeButton("Сохранить на устройстве",(d,w)->keepBundle(zip)).setNeutralButton("GitHub",(d,w)->{if(cloud.enabled()){boolean ok=cloud.enqueue(zip);Toast.makeText(this,ok?"ZIP в очереди GitHub":cloud.status(),Toast.LENGTH_LONG).show();}else showCloudSettings();}).setPositiveButton("Отправить на почту",(d,w)->emailAddress(zip)).show();
     }
     private void keepBundle(File zip){
         if(latestBundlePath!=null&&zip.equals(latestBundle)){Toast.makeText(this,"Сохранено: "+latestBundlePath,Toast.LENGTH_LONG).show();return;}
@@ -2321,7 +2335,7 @@ public final class MainActivity extends Activity {
             });
         });
     }
-    @Override protected void onResume(){super.onResume();foreground=true;if(recording){if(carInfoUntil!=0)note("marker","CARINFO_RETURN");else note("marker","AUTO_APP_FOREGROUND");startSpeedGps();}carInfoUntil=0;}
+    @Override protected void onResume(){super.onResume();foreground=true;if(cloud!=null)cloud.retry();if(recording){if(carInfoUntil!=0)note("marker","CARINFO_RETURN");else note("marker","AUTO_APP_FOREGROUND");startSpeedGps();}carInfoUntil=0;}
     @Override protected void onStop(){foreground=false;stopSpeedGps();stopCircuit();if(recording){note("marker",SystemClock.elapsedRealtime()<carInfoUntil?"CARINFO_BACKGROUND":"AUTO_APP_BACKGROUND");}/* pending initialization continues after ordinary minimization */super.onStop();}
-    @Override protected void onDestroy(){stopSpeedGps();stopCircuit();ui.removeCallbacks(tick);if(recording||(busy&&status.equals("Подготовка")))end("destroy");stopRecordingGuard();snapshotDisk.shutdown();ipc.shutdown();disk.execute(()->{drain();close();});disk.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){if(cloud!=null)cloud.close();stopSpeedGps();stopCircuit();ui.removeCallbacks(tick);if(recording||(busy&&status.equals("Подготовка")))end("destroy");stopRecordingGuard();snapshotDisk.shutdown();ipc.shutdown();disk.execute(()->{drain();close();});disk.shutdown();super.onDestroy();}
 }
