@@ -1485,7 +1485,7 @@ public final class MainActivity extends Activity {
             poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
             l(c,"HONDA | Performance 2.0",47,25,20,ink,true);l(c,"CIVIC FK7   /   "+(page==1?"TRIP":page==2?"DIAGNOSTICS":page==4?"FUEL":page==5?"LOGS":(page==6||page==11)?"TRACK":page==7?"TECHNICAL":page==8?"BOOST":page==9?"OEM CHANNELS":page==10?"DEEP TELEMETRY":"MODULES"),49,46,12,muted,true);
             text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
-            text(c,"2.1.1   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            text(c,"2.1.2   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
             }
             if(page==0){
                 typeR(c,rpmOk,speedOk,rev,vel);
@@ -1668,7 +1668,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Honda Performance 2.1.1 Read Only");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Honda Performance 2.1.2 Read Only");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;startRecordingGuard();bind(g);if(foreground)startSpeedGps();});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -1934,7 +1934,7 @@ public final class MainActivity extends Activity {
             android.app.AlertDialog a=dialog().setTitle("Авторизация на устройстве").setMessage("Новый токен: только Honda-Performance-Logs, Contents Read and write. Никому не передавайте токен.").setView(input).setNegativeButton("Отмена",null).setPositiveButton("Включить",(q,j)->{
                 String value=input.getText().toString().trim();input.setText("");cloud.configure(value,problem->ui.post(()->{if(!isFinishing()&&!isDestroyed()&&foreground)dialog().setTitle(problem==null?"GITHUB: подключено":"GITHUB: ошибка подключения").setMessage(problem==null?"Доступ к закрытому репозиторию подтверждён. Теперь нажмите STOP.":problem).setPositiveButton("OK",null).show();}));
             }).create();a.show();if(a.getWindow()!=null)a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        }).setPositiveButton("Повторить отправку",(d,w)->{cloud.retry();Toast.makeText(this,cloud.status(),Toast.LENGTH_LONG).show();}).show();
+        }).setPositiveButton("Проверить сеть",(d,w)->{Toast.makeText(this,"Проверка HTTPS без токена",Toast.LENGTH_SHORT).show();cloud.testNetwork(result->ui.post(()->{if(!isFinishing()&&!isDestroyed()&&foreground)dialog().setTitle("GITHUB NETWORK TEST").setMessage(result).setPositiveButton("OK",null).show();}));if(cloud.enabled())cloud.retry();}).show();
     }
     private void offerBundle(File zip){
         dialog().setTitle("Пакет логов готов").setMessage(zip.getName()+"\nCAN + BOOST + BOOST TESTS + TEMP + TELEMETRY + FUEL + TECH (+ GPS при запуске), одно вложение.\n"+(recording?"Запись и приборы продолжают работу. ZIP — снимок с начала текущей сессии.\n":"")+""+(latestBundlePath==null?"Сохранён внутри приложения.":latestBundlePath)+"\nДля отправки выберите почтовое приложение.").setNegativeButton("Сохранить на устройстве",(d,w)->keepBundle(zip)).setNeutralButton("GitHub",(d,w)->{if(cloud.enabled()){snapshotDisk.execute(()->{boolean ok=cloud.enqueue(zip);ui.post(()->{if(!isFinishing()&&!isDestroyed())Toast.makeText(this,ok?"ZIP в очереди GitHub":cloud.status(),Toast.LENGTH_LONG).show();});});}else showCloudSettings();}).setPositiveButton("Отправить на почту",(d,w)->emailAddress(zip)).show();
