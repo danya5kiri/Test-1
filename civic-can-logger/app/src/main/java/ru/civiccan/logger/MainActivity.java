@@ -48,6 +48,9 @@ public final class MainActivity extends Activity {
     private static final int PICK_UPDATE=84;
     private boolean updatePending=false, updateChecking=false;
     private HondaCloudSync cloud;
+    private boolean releaseDownloading=false;
+    private File releaseFile;
+    private static final int PICK_VOICE=86;
     private int page=0,cockpit=0;
     private Button trackNav;
     private boolean moduleG=false,moduleLive=true;
@@ -611,7 +614,7 @@ public final class MainActivity extends Activity {
         menu=btn("MODULES",()->{if(page==3)showMenu();else selectPage(3);});
         update=btn("UPDATE",this::requestUpdate);
         technical=btn("TECHNICAL",()->selectPage(7));trackNav=btn("TRACK",()->selectPage(6));
-        instruments=btn("TOOLS",()->selectPage(0));trip=btn("ПОЕЗДКА",()->selectPage(1));diagnostics=btn("CAN",()->selectPage(2));
+        instruments=btn("TOOLS",()->selectPage(0));instruments.setOnLongClickListener(v->{voiceInput();return true;});trip=btn("ПОЕЗДКА",()->selectPage(1));diagnostics=btn("CAN",()->selectPage(2));
         fuel=btn("Заправка",this::showFuel);
         theme=btn("",()->{night=!night;getPreferences(MODE_PRIVATE).edit().putBoolean("night",night).apply();applyPalette();});
         nav.setGravity(android.view.Gravity.CENTER_VERTICAL);
@@ -676,7 +679,7 @@ public final class MainActivity extends Activity {
     private void immersive(){getWindow().getDecorView().setSystemUiVisibility(5894);}
     @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)immersive();}
     private void showMenu(){
-        String[] items={"Начать запись","STOP — сохранить ZIP","Сохранить TXT","Статистика поездки","Отметка в журнале","CAN Intelligence","Эталон с приборки","Экспорт APK TEYES","BOOST Finder","Отправить ZIP на почту","Выйти","Research Lab • live UART","GitHub • Cloud Sync"};
+        String[] items={"Начать запись","STOP — сохранить ZIP","Сохранить TXT","Статистика поездки","Отметка в журнале","CAN Intelligence","Эталон с приборки","Экспорт APK TEYES","BOOST Finder","Отправить ZIP на почту","Выйти","Research Lab • live UART","GitHub • Cloud Sync","VOICE • голосовые команды"};
         dialog().setTitle("Журналы • только на стоянке")
           .setMessage(status+"\nСобытий: "+events.get()+" | Пакетов: "+frames.get()+" | Потерь: "+drops.get())
           .setPositiveButton("Закрыть",null)
@@ -694,6 +697,7 @@ public final class MainActivity extends Activity {
               if(i==10){if(recording)end("explicit_exit");finish();}
                if(i==11)showResearch();
               if(i==12)showCloudSettings();
+              if(i==13)voiceInput();
           }).show()).show();
     }
     private void showStats(){
@@ -1534,12 +1538,51 @@ public final class MainActivity extends Activity {
         try{return getPackageManager().getPackageInfo(getPackageName(),0).versionCode;}catch(Exception e){return -1;}
     }
     private void requestUpdate(){
-        if(updatePending||updateChecking)return;
+        if(updatePending||updateChecking||releaseDownloading)return;
+        if(!parkedForSettings()){Toast.makeText(this,"Обновление только на стоянке",Toast.LENGTH_LONG).show();return;}
+        dialog().setTitle("UPDATE").setItems(new String[]{"Проверить и скачать с GitHub","Выбрать APK из загрузок"},(d,i)->{
+            if(i==0)downloadRelease();else{releaseFile=null;requestInstall();}
+        }).setNegativeButton("Отмена",null).show();
+    }
+    private boolean parkedForSettings(){return !recording||(lastSpeedTime>0&&SystemClock.elapsedRealtime()-lastSpeedTime<=2000&&speedEstimate==0);}
+    private String checkedUpdateVersion(File apk)throws Exception{
+        android.content.pm.PackageManager pm=getPackageManager();
+        int flags=Build.VERSION.SDK_INT>=28?android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES:android.content.pm.PackageManager.GET_SIGNATURES;
+        android.content.pm.PackageInfo candidate=pm.getPackageArchiveInfo(apk.getAbsolutePath(),flags),installed=pm.getPackageInfo(getPackageName(),flags);
+        if(candidate==null||!getPackageName().equals(candidate.packageName))throw new IOException("Это не APK установленного приложения");
+        long cv=Build.VERSION.SDK_INT>=28?candidate.getLongVersionCode():candidate.versionCode,iv=Build.VERSION.SDK_INT>=28?installed.getLongVersionCode():installed.versionCode;
+        if(cv<=iv)throw new IOException("Уже установлена эта или более новая версия");
+        android.content.pm.Signature[] ca=Build.VERSION.SDK_INT>=28?(candidate.signingInfo==null?null:candidate.signingInfo.getApkContentsSigners()):candidate.signatures;
+        android.content.pm.Signature[] ia=Build.VERSION.SDK_INT>=28?(installed.signingInfo==null?null:installed.signingInfo.getApkContentsSigners()):installed.signatures;
+        if(ca==null||ia==null||ca.length!=1||ia.length!=1||!ca[0].equals(ia[0]))throw new IOException("Подпись не совпадает. Установка запрещена");
+        return candidate.versionName+" ("+cv+")";
+    }
+    private void downloadRelease(){
+        if(releaseDownloading||updatePending||updateChecking||!parkedForSettings())return;
+        releaseDownloading=true;releaseFile=null;
+        Toast.makeText(this,"GitHub: проверка и загрузка; CAN продолжает работу",Toast.LENGTH_LONG).show();
+        new Thread(()->{
+            File dir=new File(getFilesDir(),"update"),f=new File(dir,"github-download.apk");String version=null,error=null;
+            try{
+                if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Нет папки обновления");
+                HondaReleaseClient.fetch(f);version=checkedUpdateVersion(f);
+            }catch(Exception e){error=e.getMessage();f.delete();}
+            final String v=version,problem=error;
+            ui.post(()->{releaseDownloading=false;if(isFinishing()||isDestroyed())return;
+                if(v==null){if(foreground)dialog().setTitle("GitHub UPDATE").setMessage(problem==null?"Загрузка не удалась":problem).setPositiveButton("OK",null).show();return;}
+                releaseFile=f;
+                if(foreground&&parkedForSettings())requestInstall();
+                else Toast.makeText(this,"APK загружен. Установка на стоянке через UPDATE.",Toast.LENGTH_LONG).show();
+            });
+        },"honda-release-download").start();
+    }
+    private void requestInstall(){
+        if(updatePending||updateChecking||releaseDownloading||snapshotBusy||shareBusy)return;
         if(recording&&(lastSpeedTime==0||SystemClock.elapsedRealtime()-lastSpeedTime>2000||speedEstimate!=0)){
             Toast.makeText(this,"Остановитесь и дождитесь скорости 0 перед обновлением",Toast.LENGTH_LONG).show();return;
         }
         if(busy&&!recording){Toast.makeText(this,"Дождитесь сохранения журнала",Toast.LENGTH_SHORT).show();return;}
-        dialog().setTitle("UPDATE").setMessage("На стоянке: остановить CAN и GPS, сохранить журнал, выбрать новый APK из загрузок. История и настройки сохраняются. Установка только после подтверждения Android.").setNegativeButton("Отмена",null).setPositiveButton("Продолжить",(d,w)->{
+        dialog().setTitle("UPDATE").setMessage((releaseFile!=null?"APK GitHub скачан, SHA-256 и подпись проверены. ":"Выберите новый APK из загрузок. ")+"На стоянке: остановить CAN и GPS, сохранить журнал. История и настройки сохраняются. Установка только после подтверждения Android.").setNegativeButton("Отмена",null).setPositiveButton("Продолжить",(d,w)->{
             if(updatePending||updateChecking)return;
             if(recording&&(lastSpeedTime==0||SystemClock.elapsedRealtime()-lastSpeedTime>2000||speedEstimate!=0)){Toast.makeText(this,"Скорость не равна 0 или неизвестна",Toast.LENGTH_LONG).show();return;}
             if(busy&&!recording)return;
@@ -1555,6 +1598,7 @@ public final class MainActivity extends Activity {
                 try{startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,android.net.Uri.parse("package:"+getPackageName())));}catch(Exception e){Toast.makeText(this,"Откройте скачанный APK в файловом менеджере",Toast.LENGTH_LONG).show();}
             }).show();return;
         }
+        if(releaseFile!=null&&releaseFile.isFile()){File f=releaseFile;releaseFile=null;validateUpdate(null,f);return;}
         Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT);pick.addCategory(Intent.CATEGORY_OPENABLE);pick.setType("application/vnd.android.package-archive");
         pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         if(Build.VERSION.SDK_INT>=26)pick.putExtra("android.provider.extra.INITIAL_URI",android.net.Uri.parse("content://com.android.providers.downloads.documents/root/downloads"));
@@ -1565,9 +1609,14 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==PICK_VOICE){if(result==RESULT_OK&&data!=null){ArrayList<String> heard=data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS);if(heard!=null&&!heard.isEmpty())handleVoice(heard.get(0));}return;}
         if(request!=PICK_UPDATE||result!=RESULT_OK||data==null||data.getData()==null||recording||busy||updateChecking)return;
         final android.net.Uri uri=data.getData();
         if(!"content".equals(uri.getScheme())){Toast.makeText(this,"Выберите файл через системный диалог",Toast.LENGTH_LONG).show();return;}
+        validateUpdate(uri,null);
+    }
+    private void validateUpdate(android.net.Uri uri,File networkFile){
+        if(recording||busy||updateChecking)return;
         updateChecking=true;busy=true;status="Проверка обновления…";
         disk.execute(()->{
             File dir=new File(getFilesDir(),"update"),tmp=new File(dir,"incoming.tmp"),apk=new File(dir,"Honda-Performance-update.apk");String version=null,error=null;
@@ -1575,25 +1624,16 @@ public final class MainActivity extends Activity {
                 if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Нет папки обновления");
                 if(apk.exists()&&!apk.delete())throw new IOException("Не удалось удалить старый файл");
                 long bytes=0;
-                try(InputStream in=getContentResolver().openInputStream(uri);FileOutputStream out=new FileOutputStream(tmp)){
+                try(InputStream in=networkFile!=null?new FileInputStream(networkFile):getContentResolver().openInputStream(uri);FileOutputStream out=new FileOutputStream(tmp)){
                     if(in==null)throw new IOException("Файл недоступен");byte[] b=new byte[32768];int n;while((n=in.read(b))!=-1){bytes+=n;if(bytes>64L*1024*1024)throw new IOException("Файл больше 64 МБ");out.write(b,0,n);}out.getFD().sync();
                 }
                 if(bytes<1024||!tmp.renameTo(apk))throw new IOException("Некорректный APK");
-                android.content.pm.PackageManager pm=getPackageManager();
-                int flags=Build.VERSION.SDK_INT>=28?android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES:android.content.pm.PackageManager.GET_SIGNATURES;
-                android.content.pm.PackageInfo candidate=pm.getPackageArchiveInfo(apk.getAbsolutePath(),flags),installed=pm.getPackageInfo(getPackageName(),flags);
-                if(candidate==null||!getPackageName().equals(candidate.packageName))throw new IOException("Это не APK установленного приложения");
-                long cv=Build.VERSION.SDK_INT>=28?candidate.getLongVersionCode():candidate.versionCode,iv=Build.VERSION.SDK_INT>=28?installed.getLongVersionCode():installed.versionCode;
-                if(cv<=iv)throw new IOException("Нужна более новая версия");
-                android.content.pm.Signature[] ca=Build.VERSION.SDK_INT>=28?(candidate.signingInfo==null?null:candidate.signingInfo.getApkContentsSigners()):candidate.signatures;
-                android.content.pm.Signature[] ia=Build.VERSION.SDK_INT>=28?(installed.signingInfo==null?null:installed.signingInfo.getApkContentsSigners()):installed.signatures;
-                if(ca==null||ia==null||ca.length!=1||ia.length!=1||!ca[0].equals(ia[0]))throw new IOException("Подпись не совпадает. Установка запрещена");
-                version=candidate.versionName+" ("+cv+")";
-            }catch(Exception e){error=e.getMessage();apk.delete();}finally{tmp.delete();}
+                version=checkedUpdateVersion(apk);
+            }catch(Exception e){error=e.getMessage();apk.delete();}finally{tmp.delete();if(networkFile!=null)networkFile.delete();}
             final String v=version,problem=error;
             ui.post(()->{busy=false;updateChecking=false;status="Запись остановлена для обновления";if(isFinishing()||isDestroyed())return;
-                if(v==null){dialog().setTitle("Файл отклонён").setMessage(problem==null?"Проверка APK не пройдена":problem).setPositiveButton("OK",null).show();return;}
-                dialog().setTitle("Обновление проверено").setMessage("Версия "+v+"\nПакет и подпись совпадают. CAN и GPS остановлены. Android запросит подтверждение установки.").setNegativeButton("Отмена",(d,w)->apk.delete()).setPositiveButton("Установить",(d,w)->{
+                if(v==null){dialog().setTitle("Файл отклонён").setMessage(problem==null?"Проверка APK не пройдена":problem).setPositiveButton("Возобновить запись",(d,w)->begin()).show();return;}
+                dialog().setTitle("Обновление проверено").setMessage("Версия "+v+"\nПакет и подпись совпадают. CAN и GPS остановлены. Android запросит подтверждение установки.").setNegativeButton("Отмена",(d,w)->{apk.delete();begin();}).setPositiveButton("Установить",(d,w)->{
                     if(recording||busy||updateChecking)return;
                     android.net.Uri u=android.net.Uri.parse("content://"+getPackageName()+".update/update.apk");
                     Intent install=new Intent(Intent.ACTION_VIEW).setDataAndType(u,"application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -1850,6 +1890,41 @@ public final class MainActivity extends Activity {
         @Override public IBinder onBind(Intent i){return null;}
         @Override public void onTaskRemoved(Intent i){stopSelf();super.onTaskRemoved(i);}
     }
+    private void voiceInput(){
+        if(!parkedForSettings()){Toast.makeText(this,"Голосовой тест только на стоянке",Toast.LENGTH_SHORT).show();return;}
+        Intent i=new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE,"ru-RU");
+        i.putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE,true);
+        i.putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS,1);
+        i.putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT,"Honda: трек, спидометр, заправка 30 литров, диагностика");
+        try{startActivityForResult(i,PICK_VOICE);}catch(Exception e){Toast.makeText(this,"В прошивке нет доступного распознавания речи",Toast.LENGTH_LONG).show();}
+    }
+    private void handleVoice(String heard){
+        if(!parkedForSettings())return;
+        String t=heard.toLowerCase(new Locale("ru","RU")).replace('ё','е').trim();
+        t=t.replaceFirst("^(хонда|honda|honda performance)[, ]+","").trim();
+        if(t.matches("(включи |открой |покажи )?(режим )?(трек|track)")){selectPage(6);return;}
+        if(t.matches("(включи |открой |покажи )?(спидометр|tools|приборы)")){selectPage(0);return;}
+        if(t.matches("(включи |открой |покажи )?(технический раздел|техническое обслуживание|technical)")){selectPage(7);return;}
+        if(t.matches("(покажи |открой )?(рекорды|результаты)")){showTrackRecords();return;}
+        if(t.matches("(включи |переключи )?(ночной|дневной) режим")){night=t.contains("ночной");getPreferences(MODE_PRIVATE).edit().putBoolean("night",night).apply();applyPalette();return;}
+        if(t.matches("(сохрани|отправь) (диагностику|логи|журнал)")){if(recording)snapshotLogs();else chooseBundle();return;}
+        if(t.contains("заправ")){
+            double amount=Double.NaN;
+            java.util.regex.Matcher m=java.util.regex.Pattern.compile("(\\d{1,3}(?:[.,]\\d{1,2})?)\\s*(?:л|литр[а-я]*)").matcher(t);
+            if(m.find())try{amount=Double.parseDouble(m.group(1).replace(',','.'));}catch(Exception ignored){}
+            if(!Double.isFinite(amount)){
+                String[] tens={"десять","двадцать","тридцать","сорок","пятьдесят","шестьдесят","семьдесят","восемьдесят","девяносто"};
+                String[] units={"один","два","три","четыре","пять","шесть","семь","восемь","девять"};
+                for(int j=0;j<tens.length;j++)if(t.matches(".*\\b"+tens[j]+"\\b.*")){amount=(j+1)*10;break;}
+                for(int j=0;j<units.length;j++)if(t.matches(".*\\b"+units[j]+"\\b.*")){amount=(Double.isFinite(amount)?amount:0)+j+1;break;}
+            }
+            if(Double.isFinite(amount)&&amount>0&&amount<=150){addFuel(amount);return;}
+            showFuel();return;
+        }
+        Toast.makeText(this,"Команда не распознана",Toast.LENGTH_SHORT).show();
+    }
     private void showCloudSettings(){
         if(recording&&(lastSpeedTime==0||SystemClock.elapsedRealtime()-lastSpeedTime>2000||speedEstimate!=0)){Toast.makeText(this,"Настройка только на стоянке",Toast.LENGTH_LONG).show();return;}
         dialog().setTitle("GITHUB LOG SYNC").setMessage("Закрытый репозиторий Honda-Performance-Logs.\n"+cloud.status()+"\nПри включении STOP передаёт ZIP и отчёты, включая историю поездки и GPS, если присутствуют. Локальные копии сохраняются.").setNegativeButton("Закрыть",null).setNeutralButton(cloud.enabled()?"Отключить":"Настроить",(d,w)->{
@@ -2098,12 +2173,13 @@ public final class MainActivity extends Activity {
             dialog().setTitle("Заправка • учёт топлива").setView(sc).setNegativeButton("Закрыть",null).setNeutralButton("Экспорт истории",(d,w)->exportFuel()).setPositiveButton("+ Заправка",(d,w)->addFuel()).show();
         }catch(Exception e){Toast.makeText(this,"Не удалось прочитать историю заправок",Toast.LENGTH_LONG).show();}
     }
-    private void addFuel(){
+    private void addFuel(){addFuel(Double.NaN);}
+    private void addFuel(double preset){
         checkpointFuel(true);
         LinearLayout form=new LinearLayout(this);form.setOrientation(1);form.setPadding(dp(20),dp(8),dp(20),dp(8));
         EditText liters=new EditText(this),odo=new EditText(this);
         for(EditText t:new EditText[]{liters,odo}){t.setSingleLine(true);t.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);}
-        liters.setHint("Залито, литров");odo.setHint("Фактический одометр, км");
+        liters.setHint("Залито, литров");odo.setHint("Фактический одометр, км");if(Double.isFinite(preset))liters.setText(fmt(preset,2));
         form.addView(liters);form.addView(odo);
         try{JSONArray a=fuelRows();if(a.length()>0){JSONObject last=a.getJSONObject(a.length()-1);odo.setText(fmt(last.getDouble("odometer_km")+Math.max(0,trackedKm()-last.getDouble("tracked_km")),1));}}catch(Exception ignored){}
         CheckBox full=new CheckBox(this);full.setText("Заправил до полного бака");form.addView(full);
