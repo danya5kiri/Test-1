@@ -28,6 +28,7 @@ final class HondaCloudSync {
     private final ScheduledExecutorService worker=Executors.newSingleThreadScheduledExecutor();
     private volatile String status="OFF";
     private volatile int generation;
+    private volatile String lastError="";
     HondaCloudSync(Context c){
         Context app=c.getApplicationContext();
         prefs=app.getSharedPreferences("honda_cloud_v1",Context.MODE_PRIVATE);
@@ -35,7 +36,7 @@ final class HondaCloudSync {
         worker.scheduleWithFixedDelay(this::flush,2,60,TimeUnit.SECONDS);
     }
     boolean enabled(){return prefs.getBoolean("enabled",false);}
-    String status(){return status+" | pending: "+pending().length;}
+    String status(){return status+" | pending: "+pending().length+(lastError.isEmpty()?"":"\n"+lastError);}
     private File[] pending(){
         File[] f=queue.listFiles((d,n)->n.matches("[0-9a-f]{64}\\.zip"));
         if(f==null)return new File[0];Arrays.sort(f,Comparator.comparingLong(File::lastModified));return f;
@@ -53,17 +54,42 @@ final class HondaCloudSync {
     void configure(String token,java.util.function.Consumer<String> done){
         if(worker.isShutdown()){done.accept("Cloud worker stopped");return;}
         worker.execute(()->{
+            String stage="TOKEN";
             try{
-                if(token==null||!token.startsWith("github_pat_")||token.length()>512)throw new IOException("Нужен fine-grained PAT");
-                verifyPrivate(token);
+                if(token==null||!token.matches("github_pat_[A-Za-z0-9_]{20,500}"))throw new IOException("TOKEN_FORMAT");
+                stage="HTTPS / REPOSITORY";verifyPrivate(token);
+                stage="CONTENTS READ";request("GET","/contents/sync-protocol.md?ref=main",token,null,false);
+                stage="ANDROID KEYSTORE";
                 Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,key());
                 byte[] encrypted=c.doFinal(token.getBytes(StandardCharsets.UTF_8));
                 if(!prefs.edit().putString("iv",Base64.encodeToString(c.getIV(),Base64.NO_WRAP)).putString("credential",Base64.encodeToString(encrypted,Base64.NO_WRAP)).putBoolean("enabled",true).commit())throw new IOException("Не удалось сохранить настройки");
-                generation++;status="READY";done.accept(null);flush();
-            }catch(Exception e){status="AUTH / NETWORK ERROR";done.accept("Не удалось подтвердить закрытый репозиторий или сохранить ключ. Проверьте права и интернет.");}
+                generation++;lastError="";status="READY";done.accept(null);flush();
+            }catch(Exception e){lastError=diagnostic(stage,e);status="AUTH ERROR";done.accept(lastError);}
         });
     }
-    void disable(){generation++;prefs.edit().remove("iv").remove("credential").putBoolean("enabled",false).commit();status="OFF";}
+    void disable(){generation++;prefs.edit().remove("iv").remove("credential").putBoolean("enabled",false).commit();lastError="";status="OFF";}
+    // Only controlled diagnostic text: never display server bodies, URLs, credentials or exception messages.
+    private String diagnostic(String stage,Exception e){
+        String m=e.getMessage()==null?"":e.getMessage();
+        if("TOKEN_FORMAT".equals(m))return stage+": неполный или некорректный fine-grained PAT. Введите новый ключ целиком, без пробелов.";
+        if(m.matches("GitHub HTTP [0-9]{3}")){
+            String code=m.substring(m.length()-3);
+            String hint="Проверьте интернет и настройки GitHub.";
+            if("401".equals(code))hint="Ключ отклонён: отозван, истёк либо введён неверно.";
+            if("403".equals(code))hint="Доступ запрещён или лимит API. Проверьте Contents: Read and write, статус токена.";
+            if("404".equals(code))hint="Репозиторий или файл недоступен этому токену. Проверьте выбор Honda-Performance-Logs.";
+            if("409".equals(code)||"422".equals(code))hint="Конфликт записи или правила ветки main.";
+            if("429".equals(code))hint="Лимит GitHub. Повторите позднее.";
+            return stage+": HTTP "+code+" — "+hint;
+        }
+        if(e instanceof java.net.UnknownHostException)return stage+": DNS — TEYES не разрешает api.github.com.";
+        if(e instanceof java.net.SocketTimeoutException)return stage+": TIMEOUT — GitHub не ответил вовремя.";
+        if(e instanceof javax.net.ssl.SSLException)return stage+": TLS — проверьте дату, время и сертификаты Android. "+e.getClass().getSimpleName();
+        if(e instanceof java.net.ConnectException||e instanceof java.net.NoRouteToHostException)return stage+": CONNECTION — GitHub недоступен из сети TEYES.";
+        if("Repository privacy or branch mismatch".equals(m))return stage+": неверные имя, приватность или ветка репозитория.";
+        if("ANDROID KEYSTORE".equals(stage)||"KEYSTORE READ".equals(stage))return stage+": "+e.getClass().getSimpleName()+" — защищённое хранилище недоступно. Ключ открытым текстом не сохраняется.";
+        return stage+": "+e.getClass().getSimpleName();
+    }
     private String credential()throws Exception{
         Cipher c=Cipher.getInstance("AES/GCM/NoPadding");
         c.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode(prefs.getString("iv",""),Base64.NO_WRAP)));
@@ -157,12 +183,12 @@ final class HondaCloudSync {
         if(!zip.delete())throw new IOException("Queue cleanup");info.delete();
     }
     private void flush(){
-        if(!enabled()){status="OFF";return;}
+        if(!enabled()){if(lastError.isEmpty())status="OFF";return;}
         File[] files=pending();if(files.length==0){if(!status.startsWith("LOCAL"))status="READY / SYNCED";return;}
-        int g=generation;
+        int g=generation;String stage="KEYSTORE READ";
         try{
-            String token=credential();verifyPrivate(token);check(g);status="UPLOADING";
-            for(File zip:files){verifyPrivate(token);upload(zip,token,g);status="SYNCED";}
-        }catch(Exception e){status=enabled()?"QUEUED — check internet / access":"OFF";}
+            String token=credential();stage="HTTPS / REPOSITORY";verifyPrivate(token);check(g);status="UPLOADING";
+            for(File zip:files){stage="HTTPS / REPOSITORY";verifyPrivate(token);stage="UPLOAD";upload(zip,token,g);lastError="";status="SYNCED";}
+        }catch(Exception e){lastError=enabled()?diagnostic(stage,e):"";status=enabled()?"QUEUED":"OFF";}
     }
 }
