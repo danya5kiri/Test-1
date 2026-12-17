@@ -86,9 +86,9 @@ final class HondaCloudSync {
                 byte[] b=new byte[32768];int n;while((n=in.read(b))!=-1){md.update(b,0,n);out.write(b,0,n);}out.getFD().sync();
             }
             String hash=hex(md.digest());File dst=new File(queue,hash+".zip");
-            if(!dst.exists()&&!tmp.renameTo(dst))throw new IOException("Queue rename");
             File info=new File(queue,hash+".name");
             try(FileOutputStream out=new FileOutputStream(info)){out.write(zip.getName().getBytes(StandardCharsets.UTF_8));out.getFD().sync();}
+            if(!dst.exists()&&!tmp.renameTo(dst))throw new IOException("Queue rename");
             status="QUEUED";retry();return true;
         }catch(Exception e){status="LOCAL QUEUE ERROR — ZIP retained";return false;}finally{if(tmp!=null)tmp.delete();}
     }
@@ -116,7 +116,7 @@ final class HondaCloudSync {
     }
     private void check(int g)throws IOException{if(!enabled()||generation!=g||Thread.currentThread().isInterrupted())throw new IOException("Sync stopped");}
     private String blobHash(byte[] b)throws Exception{
-        MessageDigest d=MessageDigest.getInstance("SHA-1");d.update(("blob "+b.length+"\u0000").getBytes(StandardCharsets.UTF_8));return hex(d.digest(b));
+        MessageDigest d=MessageDigest.getInstance("SHA-1");d.update(("blob "+b.length).getBytes(StandardCharsets.UTF_8));d.update((byte)0);return hex(d.digest(b));
     }
     private void put(String path,byte[] data,String token,int g,boolean replace)throws Exception{
         check(g);String url="/contents/"+path;JSONObject old=request("GET",url+"?ref=main",token,null,true);
@@ -162,7 +162,7 @@ final class HondaCloudSync {
         int g=generation;
         try{
             String token=credential();verifyPrivate(token);check(g);status="UPLOADING";
-            for(File zip:files){upload(zip,token,g);status="SYNCED";}
+            for(File zip:files){verifyPrivate(token);upload(zip,token,g);status="SYNCED";}
         }catch(Exception e){status=enabled()?"QUEUED — check internet / access":"OFF";}
     }
 }
