@@ -57,6 +57,7 @@ final class HondaCloudSync {
             String stage="TOKEN";
             try{
                 if(token==null||!token.matches("github_pat_[A-Za-z0-9_]{20,500}"))throw new IOException("TOKEN_FORMAT");
+                stage="PUBLIC HTTPS";publicProbe();
                 stage="HTTPS / REPOSITORY";verifyPrivate(token);
                 stage="CONTENTS READ";request("GET","/contents/sync-protocol.md?ref=main",token,null,false);
                 stage="ANDROID KEYSTORE";
@@ -69,6 +70,22 @@ final class HondaCloudSync {
     }
     void disable(){generation++;prefs.edit().remove("iv").remove("credential").putBoolean("enabled",false).commit();lastError="";status="OFF";}
     // Only controlled diagnostic text: never display server bodies, URLs, credentials or exception messages.
+    private void publicProbe()throws Exception{
+        HttpURLConnection c=(HttpURLConnection)new URL("https://api.github.com/").openConnection();
+        c.setInstanceFollowRedirects(false);c.setConnectTimeout(12000);c.setReadTimeout(15000);
+        c.setRequestProperty("User-Agent","Honda-Performance");c.setRequestProperty("Connection","close");
+        try{
+            int code=c.getResponseCode();if(code!=200)throw new IOException("GitHub HTTP "+code);
+            try(InputStream in=c.getInputStream()){read(in,128*1024);}
+        }finally{c.disconnect();}
+    }
+    void testNetwork(java.util.function.Consumer<String> done){
+        if(worker.isShutdown()){done.accept("Worker stopped");return;}
+        worker.execute(()->{
+            try{publicProbe();done.accept("PUBLIC HTTPS: OK (HTTP 200). Доступ к интернету из Honda Performance подтверждён.");}
+            catch(Exception e){lastError=diagnostic("PUBLIC HTTPS",e);done.accept(lastError);}
+        });
+    }
     private String diagnostic(String stage,Exception e){
         String m=e.getMessage()==null?"":e.getMessage();
         if("TOKEN_FORMAT".equals(m))return stage+": неполный или некорректный fine-grained PAT. Введите новый ключ целиком, без пробелов.";
@@ -85,7 +102,18 @@ final class HondaCloudSync {
         if(e instanceof java.net.UnknownHostException)return stage+": DNS — TEYES не разрешает api.github.com.";
         if(e instanceof java.net.SocketTimeoutException)return stage+": TIMEOUT — GitHub не ответил вовремя.";
         if(e instanceof javax.net.ssl.SSLException)return stage+": TLS — проверьте дату, время и сертификаты Android. "+e.getClass().getSimpleName();
-        if(e instanceof java.net.ConnectException||e instanceof java.net.NoRouteToHostException)return stage+": CONNECTION — GitHub недоступен из сети TEYES.";
+        if(e instanceof java.net.SocketException||e instanceof java.net.NoRouteToHostException||e instanceof java.net.ConnectException){
+            StringBuilder details=new StringBuilder();Throwable x=e;for(int i=0;x!=null&&i<6;i++,x=x.getCause()){details.append(" ").append(x.getMessage());}
+            String q=details.toString().toUpperCase(Locale.ROOT);
+            String code="SOCKET";String hint="Сетевой сбой Android. Попробуйте другую сеть и перезапуск приложения.";
+            if(q.contains("EACCES")||q.contains("EPERM")||q.contains("PERMISSION DENIED")||q.contains("OPERATION NOT PERMITTED")){code="EACCES / EPERM";hint="Android запрещает приложению открыть сокет. Проверьте сетевые ограничения TEYES и перезапустите магнитолу.";}
+            else if(q.contains("ECONNRESET")||q.contains("CONNECTION RESET")){code="ECONNRESET";hint="Соединение сброшено. Проверьте другую Wi-Fi сеть или точку доступа телефона.";}
+            else if(q.contains("ECONNREFUSED")||q.contains("CONNECTION REFUSED")){code="ECONNREFUSED";hint="Удалённое соединение отклонено. Проверьте сеть и системный прокси.";}
+            else if(q.contains("ENETUNREACH")||q.contains("NETWORK IS UNREACHABLE")||q.contains("EHOSTUNREACH")){code="ENETUNREACH";hint="Для приложения нет сетевого маршрута.";}
+            else if(q.contains("EPIPE")||q.contains("BROKEN PIPE")){code="EPIPE";hint="Соединение было закрыто сетью.";}
+            else if(q.contains("ETIMEDOUT")||q.contains("TIMED OUT")){code="ETIMEDOUT";hint="Истекло время соединения.";}
+            return stage+": "+code+" — "+hint;
+        }
         if("Repository privacy or branch mismatch".equals(m))return stage+": неверные имя, приватность или ветка репозитория.";
         if("ANDROID KEYSTORE".equals(stage)||"KEYSTORE READ".equals(stage))return stage+": "+e.getClass().getSimpleName()+" — защищённое хранилище недоступно. Ключ открытым текстом не сохраняется.";
         return stage+": "+e.getClass().getSimpleName();
@@ -127,7 +155,7 @@ final class HondaCloudSync {
         // Fixed HTTPS origin; never follow redirects carrying authorization.
         HttpURLConnection c=(HttpURLConnection)new URL(ROOT+path).openConnection();
         c.setInstanceFollowRedirects(false);c.setConnectTimeout(12000);c.setReadTimeout(20000);c.setRequestMethod(verb);
-        c.setRequestProperty("Accept","application/vnd.github+json");c.setRequestProperty("User-Agent","Honda-Performance");
+        c.setRequestProperty("Accept","application/vnd.github+json");c.setRequestProperty("User-Agent","Honda-Performance");c.setRequestProperty("Connection","close");
         c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("X-GitHub-Api-Version","2022-11-28");
         try{
             if(body!=null){byte[] b=body.toString().getBytes(StandardCharsets.UTF_8);c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");c.setFixedLengthStreamingMode(b.length);try(OutputStream out=c.getOutputStream()){out.write(b);}}
