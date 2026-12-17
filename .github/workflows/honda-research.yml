@@ -1,4 +1,4 @@
-name: Honda Performance 2.1.1 Cloud diagnostics
+name: Honda Performance 2.1.2 Network diagnostics
 on:
   push:
     branches: [honda-connected-2.1]
@@ -24,21 +24,21 @@ jobs:
           BT="$ANDROID_HOME/build-tools/34.0.0"
           SRC="civic-can-logger/app/src/main"
           mkdir -p build/classes build/dex
-          python3 -c 'import pathlib; p=pathlib.Path("civic-can-logger/app/src/main/AndroidManifest.xml"); pathlib.Path("build/AndroidManifest.xml").write_text(p.read_text().replace("<manifest ", "<manifest package=\x22ru.civiccan.logger.research211\x22 ", 1).replace("android:name=\x22.MainActivity\x22", "android:name=\x22ru.civiccan.logger.MainActivity\x22").replace("ru.civiccan.logger.track.update", "ru.civiccan.logger.research211.update").replace("android:label=\x22Honda Performance\x22","android:label=\x22Honda Research Lab\x22"))'
+          python3 -c 'import pathlib; p=pathlib.Path("civic-can-logger/app/src/main/AndroidManifest.xml"); pathlib.Path("build/AndroidManifest.xml").write_text(p.read_text().replace("<manifest ", "<manifest package=\x22ru.civiccan.logger.research212\x22 ", 1).replace("android:name=\x22.MainActivity\x22", "android:name=\x22ru.civiccan.logger.MainActivity\x22").replace("ru.civiccan.logger.track.update", "ru.civiccan.logger.research212.update").replace("android:label=\x22Honda Performance\x22","android:label=\x22Honda Research Lab\x22"))'
           javac -encoding UTF-8 --release 8 -classpath "$SDK" -d build/classes $(find "$SRC/java" -name '*.java')
           jar cf build/classes.jar -C build/classes .
           "$BT/d8" --release --min-api 23 --lib "$SDK" --output build/dex build/classes.jar
-          "$BT/aapt2" link -I "$SDK" --manifest build/AndroidManifest.xml --min-sdk-version 23 --target-sdk-version 32 --version-code 211 --version-name 2.1.1-connected-test -o build/base.apk
+          "$BT/aapt2" link -I "$SDK" --manifest build/AndroidManifest.xml --min-sdk-version 23 --target-sdk-version 32 --version-code 212 --version-name 2.1.2-connected-test -o build/base.apk
           (cd build/dex && zip -q -j ../base.apk classes*.dex)
           "$BT/zipalign" -f 4 build/base.apk build/aligned.apk
           keytool -genkeypair -keystore build/test.jks -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Research Debug"
-          "$BT/apksigner" sign --ks build/test.jks --ks-pass pass:android --key-pass pass:android --out Honda-Research-Lab-2.1.1-connected-test.apk build/aligned.apk
-          "$BT/apksigner" verify --verbose Honda-Research-Lab-2.1.1-connected-test.apk
+          "$BT/apksigner" sign --ks build/test.jks --ks-pass pass:android --key-pass pass:android --out Honda-Research-Lab-2.1.2-connected-test.apk build/aligned.apk
+          "$BT/apksigner" verify --verbose Honda-Research-Lab-2.1.2-connected-test.apk
           cp "$BT/lib/apksigner.jar" build/apksigner.jar
-          "$BT/aapt2" dump badging Honda-Research-Lab-2.1.1-connected-test.apk
+          "$BT/aapt2" dump badging Honda-Research-Lab-2.1.2-connected-test.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: Honda-Research-Lab-2.1.1-connected-test
+          name: Honda-Research-Lab-2.1.2-connected-test
           path: |
-            Honda-Research-Lab-2.1.1-connected-test.apk
+            Honda-Research-Lab-2.1.2-connected-test.apk
             build/apksigner.jar
