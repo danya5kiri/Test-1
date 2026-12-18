@@ -1067,6 +1067,8 @@ public final class MainActivity extends Activity {
         private float swipeX,swipeY;
         private float viewScale=1,offsetX,offsetY;
         private final Bitmap civicProfile=loadArt("civic_fk7_profile.webp"), rearProfile=loadArt("civic_fk7_rear.webp"), civicDay=loadArt("civic_fk7_profile_day.webp"), rearDay=loadArt("civic_fk7_rear_day.webp"), homeNight=loadArt("civic_fk7_home_night.webp"),homeDay=loadArt("civic_fk7_home_day.webp"), sharedHome=loadArt("civic_fk7_home_glow.webp"),sharedRear=loadArt("civic_fk7_rear_glow.webp"),sharedTech=loadArt("civic_fk7_tech_glow.webp");
+        private final WheelRenderer wheelRenderer=createWheelRenderer(sharedHome);
+        private WheelRenderer createWheelRenderer(Bitmap image){try{return new WheelRenderer(image);}catch(RuntimeException ignored){return null;}}
         private Bitmap loadArt(String name){try(InputStream in=getAssets().open(name)){return BitmapFactory.decodeStream(in);}catch(Exception e){return null;}}
         private Bitmap loadProfile(){try(InputStream in=getAssets().open("civic_fk7_profile.webp")){return BitmapFactory.decodeStream(in);}catch(Exception e){return null;}}
         Dashboard(){super(MainActivity.this);setContentDescription("Honda Performance track telemetry");}
@@ -1387,7 +1389,14 @@ public final class MainActivity extends Activity {
         private void typeR(Canvas c,boolean rpmOk,boolean speedOk,int rev,int vel){
             // Artwork beneath instruments and the LAP tile, identical geometry in both palettes.
             c.save();c.clipRect(0,198,1000,445);
-            if(sharedHome!=null)art(c,sharedHome,126,190,748,252);else art(c,night?homeNight:homeDay,126,190,748,252);
+            if(sharedHome!=null){
+                art(c,sharedHome,126,190,748,252);
+                if(wheelRenderer!=null){
+                    boolean fresh=recording&&(speedOk||gpsFresh());
+                    float visualSpeed=speedOk?vel:gpsFresh()?gpsKmh:0f;
+                    wheelRenderer.draw(c,126,190,748,252,SystemClock.elapsedRealtime(),visualSpeed,fresh);
+                }
+            }else art(c,night?homeNight:homeDay,126,190,748,252);
             c.restore();rpmEdgeGlow(c,rpmOk,rev);
             float lastX=0,lastY=0;
             for(int i=0;i<=80;i++){float f=i/80f,xx=80+840*f,yy=111-66*(float)Math.sin(Math.PI*f);
@@ -1525,10 +1534,11 @@ public final class MainActivity extends Activity {
             long now=SystemClock.elapsedRealtime();boolean rpmOk=recording&&rpmEstimate>=0&&now-lastRpmTime<2000,speedOk=recording&&speedEstimate>=0&&now-lastSpeedTime<2000;
             int rev=rpmEstimate,vel=speedEstimate;if(rpmOk){float step=Math.min(1f,Math.max(.08f,(now-drawTime)/150f));smoothRpm=smoothRpm<0?rev:smoothRpm+(rev-smoothRpm)*step;}else smoothRpm=-1;drawTime=now;
             if(page!=0){
+            if(wheelRenderer!=null)wheelRenderer.pause();
             poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
             l(c,"HONDA | Performance 2.0",47,25,20,ink,true);l(c,"CIVIC FK7   /   "+(page==1?"TRIP":page==2?"DIAGNOSTICS":page==4?"FUEL":page==5?"LOGS":(page==6||page==11)?"TRACK":page==7?"TECHNICAL":page==8?"BOOST":page==9?"OEM CHANNELS":page==10?"DEEP TELEMETRY":"MODULES"),49,46,12,muted,true);
             text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
-            text(c,"2.2.0   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            text(c,"2.2.1   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
             }
             if(page==0){
                 typeR(c,rpmOk,speedOk,rev,vel);
@@ -1570,7 +1580,10 @@ public final class MainActivity extends Activity {
             }else if(page==6){
                 newTrack(c,rpmOk,speedOk,rev,vel);
             }else if(page==11){reportScreen(c);}else if(page==7){technicalScreen(c);}else if(page==8){boostScreen(c,rpmOk,rev);}else if(page==9){oemScreen(c);}else if(page==10){deepScreen(c);}else{moduleScreen(c,rpmOk,rev);}
-            c.restore();if(recording&&isShown())postInvalidateDelayed(page==0?40:250);
+            c.restore();if(recording&&isShown()){
+                boolean wheelsMoving=page==0&&wheelRenderer!=null&&wheelRenderer.supportsArtwork()&&(speedOk?vel>0:gpsFresh()&&gpsKmh>0.5f);
+                postInvalidateDelayed(page==0?(wheelsMoving?33:40):250);
+            }
         }
     }
     private JSONObject row(String type){JSONObject j=new JSONObject();try{j.put("type",type);j.put("unix_ms",System.currentTimeMillis());j.put("elapsed_ms",SystemClock.elapsedRealtime()-started);}catch(JSONException ignored){}return j;}
@@ -1775,7 +1788,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Honda Performance 2.2.0 Read Only");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Honda Performance 2.2.1 Read Only");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;startRecordingGuard();bind(g);if(foreground)startSpeedGps();});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
