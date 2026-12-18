@@ -3,15 +3,17 @@ package ru.civiccan.logger;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Matrix;
 import android.graphics.RectF;
 
 /**
- * Two perspective-correct rotating rim textures cut from the exact existing home artwork.
- * The body, tyres, outside rim lip and lighting remain in the original bitmap.
+ * Two full-wheel textures sampled from the original artwork, projected around each hub.
+ * Rim, spoke tips and tyre sidewall rotate together. The edge feathers outside the rim.
+ * Body, brake calipers and reflected floor lighting remain attached to the original car.
  * Masks and directional blur are built once; nothing is allocated per animation frame.
  */
 final class WheelRenderer {
-    private static final int SIZE=144;
+    private static final int SIZE=176;
     private static final RectF UNIT=new RectF(-1f,-1f,1f,1f);
     private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
     private final WheelMotion motion=new WheelMotion();
@@ -19,15 +21,14 @@ final class WheelRenderer {
     private final Rim front,rear;
     private final RectF bounds=new RectF();
     private static final class Rim {
-        final float x,y,rx,ry,tilt;
+        final Matrix projection=new Matrix();
         final Bitmap sharp,medium,fast,caliper;
-        Rim(Bitmap photo,float x,float y,float rx,float ry,float tilt){
-            this.x=x;this.y=y;this.rx=rx;this.ry=ry;this.tilt=tilt;
+        Rim(Bitmap photo,WheelGeometry geometry){
+            projection.setValues(geometry.matrixValues());
             int[] original=new int[SIZE*SIZE],cleaned=new int[SIZE*SIZE],fixed=new int[SIZE*SIZE];
-            double rad=Math.toRadians(tilt),co=Math.cos(rad),si=Math.sin(rad);
             for(int j=0;j<SIZE;j++)for(int i=0;i<SIZE;i++){
                 double u=(i+.5)*2.0/SIZE-1,v=(j+.5)*2.0/SIZE-1;
-                float px=(float)(x+co*u*rx-si*v*ry),py=(float)(y+si*u*rx+co*v*ry);
+                float px=(float)geometry.projectX(u,v),py=(float)geometry.projectY(u,v);
                 original[j*SIZE+i]=sample(photo,px,py);
             }
             for(int j=0;j<SIZE;j++)for(int i=0;i<SIZE;i++){
@@ -37,7 +38,8 @@ final class WheelRenderer {
                 // The bright red caliper occupies the left sector. Keep colour fixed to the car;
                 // remove its red dominance from the spinning disc while keeping luminance detail.
                 double red=r-Math.max(g,b);
-                float brake=(u<-.22&&u>-.96&&Math.abs(v)<.88)?clamp((float)((red-12)/42)):0;
+                // Only the inner red brake sector is fixed. Rim/tyre reflections rotate with the wheel.
+                float brake=(u<-.22&&rr<.80&&Math.abs(v)<.70)?clamp((float)((red-18)/42)):0;
                 if(brake>0){
                     int opposite=original[(SIZE-1-j)*SIZE+SIZE-1-i];
                     int neutral=0xff000000|((opposite>>16&255)&255)<<16|((opposite>>8&255)&255)<<8|(opposite&255);
@@ -55,11 +57,11 @@ final class WheelRenderer {
         this.artwork=artwork;
         // Exact artwork version as bundled in 2.2.0; otherwise gracefully remain static.
         if(artwork==null||artwork.getWidth()!=1199||artwork.getHeight()!=447){front=null;rear=null;return;}
-        front=new Rim(artwork,644.5f,276.8f,37.5f,64.5f,3.0f);
-        rear=new Rim(artwork,946.0f,248.1f,26.8f,52.5f,3.5f);
+        front=new Rim(artwork,WheelGeometry.FRONT);
+        rear=new Rim(artwork,WheelGeometry.REAR);
     }
     private static float clamp(float x){return Math.max(0,Math.min(1,x));}
-    private static float edge(double r){return clamp((float)((1-r)/.105));}
+    private static float edge(double r){return WheelGeometry.opacity(r);}
     private static int blend(int a,int b,float f){
         int r=Math.round((a>>16&255)*(1-f)+(b>>16&255)*f),
             g=Math.round((a>>8&255)*(1-f)+(b>>8&255)*f),
@@ -117,7 +119,7 @@ final class WheelRenderer {
         c.restore();
     }
     private void renderRim(Canvas c,Rim r,float angle,float blur){
-        c.save();c.translate(r.x,r.y);c.rotate(r.tilt);c.scale(r.rx,r.ry);
+        c.save();c.concat(r.projection);
         c.save();c.rotate(angle);
         Bitmap lower=blur<.5f?r.sharp:r.medium,upper=blur<.5f?r.medium:r.fast;
         float mix=blur<.5f?blur*2f:(blur-.5f)*2f;
