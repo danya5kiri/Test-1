@@ -1491,7 +1491,7 @@ public final class MainActivity extends Activity {
             poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
             l(c,"HONDA | Performance 2.0",47,25,20,ink,true);l(c,"CIVIC FK7   /   "+(page==1?"TRIP":page==2?"DIAGNOSTICS":page==4?"FUEL":page==5?"LOGS":(page==6||page==11)?"TRACK":page==7?"TECHNICAL":page==8?"BOOST":page==9?"OEM CHANNELS":page==10?"DEEP TELEMETRY":"MODULES"),49,46,12,muted,true);
             text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
-            text(c,"2.1.3   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            text(c,"2.1.4   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
             }
             if(page==0){
                 typeR(c,rpmOk,speedOk,rev,vel);
@@ -1551,16 +1551,40 @@ public final class MainActivity extends Activity {
         }).setNegativeButton("Отмена",null).show();
     }
     private boolean parkedForSettings(){return !recording||(lastSpeedTime>0&&SystemClock.elapsedRealtime()-lastSpeedTime<=2000&&speedEstimate==0);}
+    // Some Android 9/10 and vendor PackageManagers do not populate SigningInfo
+    // for an APK archive. Request both APIs and use the legacy certificate only
+    // when the modern API did not return one. Never fall back after a mismatch.
+    private android.content.pm.Signature singleUpdateSigner(android.content.pm.PackageInfo info)throws IOException{
+        if(info==null)return null;
+        android.content.pm.Signature[] certs=null;
+        if(Build.VERSION.SDK_INT>=28&&info.signingInfo!=null){
+            certs=info.signingInfo.getApkContentsSigners();
+            if(certs!=null&&certs.length>1)throw new IOException("Несколько сертификатов подписи. Установка запрещена");
+            if(certs!=null&&certs.length==1&&certs[0]!=null)return certs[0];
+        }
+        certs=info.signatures;
+        if(certs!=null&&certs.length>1)throw new IOException("Несколько сертификатов подписи. Установка запрещена");
+        return certs!=null&&certs.length==1?certs[0]:null;
+    }
     private String checkedUpdateVersion(File apk)throws Exception{
         android.content.pm.PackageManager pm=getPackageManager();
-        int flags=Build.VERSION.SDK_INT>=28?android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES:android.content.pm.PackageManager.GET_SIGNATURES;
+        int legacy=android.content.pm.PackageManager.GET_SIGNATURES;
+        int flags=Build.VERSION.SDK_INT>=28?legacy|android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES:legacy;
         android.content.pm.PackageInfo candidate=pm.getPackageArchiveInfo(apk.getAbsolutePath(),flags),installed=pm.getPackageInfo(getPackageName(),flags);
+        if(candidate==null&&flags!=legacy)candidate=pm.getPackageArchiveInfo(apk.getAbsolutePath(),legacy);
         if(candidate==null||!getPackageName().equals(candidate.packageName))throw new IOException("Это не APK установленного приложения");
         long cv=Build.VERSION.SDK_INT>=28?candidate.getLongVersionCode():candidate.versionCode,iv=Build.VERSION.SDK_INT>=28?installed.getLongVersionCode():installed.versionCode;
         if(cv<=iv)throw new IOException("Уже установлена эта или более новая версия");
-        android.content.pm.Signature[] ca=Build.VERSION.SDK_INT>=28?(candidate.signingInfo==null?null:candidate.signingInfo.getApkContentsSigners()):candidate.signatures;
-        android.content.pm.Signature[] ia=Build.VERSION.SDK_INT>=28?(installed.signingInfo==null?null:installed.signingInfo.getApkContentsSigners()):installed.signatures;
-        if(ca==null||ia==null||ca.length!=1||ia.length!=1||!ca[0].equals(ia[0]))throw new IOException("Подпись не совпадает. Установка запрещена");
+        android.content.pm.Signature ca=singleUpdateSigner(candidate),ia=singleUpdateSigner(installed);
+        if(flags!=legacy){
+            if(ca==null){
+                android.content.pm.PackageInfo archive=pm.getPackageArchiveInfo(apk.getAbsolutePath(),legacy);
+                if(archive!=null&&getPackageName().equals(archive.packageName))ca=singleUpdateSigner(archive);
+            }
+            if(ia==null)ia=singleUpdateSigner(pm.getPackageInfo(getPackageName(),legacy));
+        }
+        if(ca==null||ia==null)throw new IOException("Android не смог прочитать сертификат APK. Проверка не пройдена");
+        if(!ca.equals(ia))throw new IOException("Сертификаты подписи различаются. Установка запрещена");
         return candidate.versionName+" ("+cv+")";
     }
     private void downloadRelease(){
@@ -1673,7 +1697,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Honda Performance 2.1.3 Read Only");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Honda Performance 2.1.4 Read Only");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;startRecordingGuard();bind(g);if(foreground)startSpeedGps();});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
