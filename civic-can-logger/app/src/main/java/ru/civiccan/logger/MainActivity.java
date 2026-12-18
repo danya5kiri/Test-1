@@ -50,7 +50,13 @@ public final class MainActivity extends Activity {
     private HondaCloudSync cloud;
     private boolean releaseDownloading=false;
     private File releaseFile;
-    private static final int PICK_VOICE=86;
+    private static final int VOICE_PERMISSION=86;
+    private android.app.AlertDialog voiceDialog;
+    private android.speech.SpeechRecognizer voiceRecognizer;
+    private Runnable voiceTimeout;
+    private TextView voiceStatus;
+    private EditText voiceText;
+    private Button voiceMic;
     private int page=0,cockpit=0;
     private Button trackNav;
     private boolean moduleG=false,moduleLive=true;
@@ -1485,7 +1491,7 @@ public final class MainActivity extends Activity {
             poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
             l(c,"HONDA | Performance 2.0",47,25,20,ink,true);l(c,"CIVIC FK7   /   "+(page==1?"TRIP":page==2?"DIAGNOSTICS":page==4?"FUEL":page==5?"LOGS":(page==6||page==11)?"TRACK":page==7?"TECHNICAL":page==8?"BOOST":page==9?"OEM CHANNELS":page==10?"DEEP TELEMETRY":"MODULES"),49,46,12,muted,true);
             text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
-            text(c,"2.1.2   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            text(c,"2.1.3   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
             }
             if(page==0){
                 typeR(c,rpmOk,speedOk,rev,vel);
@@ -1610,7 +1616,6 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        if(request==PICK_VOICE){if(result==RESULT_OK&&data!=null){ArrayList<String> heard=data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS);if(heard!=null&&!heard.isEmpty())handleVoice(heard.get(0));}return;}
         if(request!=PICK_UPDATE||result!=RESULT_OK||data==null||data.getData()==null||recording||busy||updateChecking)return;
         final android.net.Uri uri=data.getData();
         if(!"content".equals(uri.getScheme())){Toast.makeText(this,"Выберите файл через системный диалог",Toast.LENGTH_LONG).show();return;}
@@ -1668,7 +1673,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Honda Performance 2.1.2 Read Only");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Honda Performance 2.1.3 Read Only");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;startRecordingGuard();bind(g);if(foreground)startSpeedGps();});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -1892,14 +1897,96 @@ public final class MainActivity extends Activity {
         @Override public void onTaskRemoved(Intent i){stopSelf();super.onTaskRemoved(i);}
     }
     private void voiceInput(){
-        if(!parkedForSettings()){Toast.makeText(this,"Голосовой тест только на стоянке",Toast.LENGTH_SHORT).show();return;}
-        Intent i=new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-        i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-        i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE,"ru-RU");
-        i.putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE,true);
-        i.putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS,1);
-        i.putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT,"Honda: трек, спидометр, заправка 30 литров, диагностика");
-        try{startActivityForResult(i,PICK_VOICE);}catch(Exception e){Toast.makeText(this,"В прошивке нет доступного распознавания речи",Toast.LENGTH_LONG).show();}
+        if(!parkedForSettings()){Toast.makeText(this,"Команды доступны только на стоянке",Toast.LENGTH_SHORT).show();return;}
+        if(voiceDialog!=null&&voiceDialog.isShowing())return;
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(20),dp(8),dp(20),dp(4));
+        voiceStatus=txt("Выберите команду или произнесите её. Голос зависит от сервиса TEYES и может использовать интернет.",14,night?0xffeeeeee:0xff222222);
+        panel.addView(voiceStatus);
+        voiceText=new EditText(this);voiceText.setSingleLine(true);voiceText.setHint("Например: заправка 30 литров");
+        panel.addView(voiceText,new LinearLayout.LayoutParams(-1,-2));
+        voiceMic=btn("Говорить",this::requestVoiceRecognition);
+        panel.addView(voiceMic,new LinearLayout.LayoutParams(-1,-2));
+        String[] commands={"Спидометр","Трек","Технический раздел","Заправка"};
+        for(int row=0;row<2;row++){
+            LinearLayout strip=new LinearLayout(this);
+            for(int col=0;col<2;col++){
+                final String command=commands[row*2+col];
+                Button quick=btn(command,()->{android.app.AlertDialog d=voiceDialog;if(d!=null)d.dismiss();handleVoice(command);});
+                strip.addView(quick,new LinearLayout.LayoutParams(0,-2,1f));
+            }
+            panel.addView(strip);
+        }
+        ScrollView scroll=new ScrollView(this);scroll.addView(panel);
+        final android.app.AlertDialog d=dialog().setTitle("TOOLS • команды").setView(scroll)
+            .setNegativeButton("Закрыть",null).setPositiveButton("Выполнить",null).create();
+        voiceDialog=d;
+        d.setOnDismissListener(ignored->{if(voiceDialog==d){stopVoiceRecognition();voiceDialog=null;voiceText=null;voiceStatus=null;voiceMic=null;}});
+        d.show();
+        d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(!parkedForSettings()){d.dismiss();return;}
+            String command=voiceText.getText().toString().trim();if(command.isEmpty()){voiceStatus.setText("Введите команду или выберите кнопку");return;}
+            d.dismiss();handleVoice(command);
+        });
+    }
+    private void requestVoiceRecognition(){
+        if(voiceDialog==null||!voiceDialog.isShowing()||!parkedForSettings())return;
+        if(voiceRecognizer!=null)return;
+        try{
+            if(!android.speech.SpeechRecognizer.isRecognitionAvailable(this)&&
+                !(Build.VERSION.SDK_INT>=31&&android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this))){
+                voiceStatus.setText("Распознавание речи недоступно. Введите команду или выберите кнопку.");return;
+            }
+        }catch(Exception e){voiceStatus.setText("Распознавание речи недоступно. Введите команду или выберите кнопку.");return;}
+        if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},VOICE_PERMISSION);return;
+        }
+        beginVoiceRecognition();
+    }
+    private void stopVoiceRecognition(){
+        if(voiceTimeout!=null){ui.removeCallbacks(voiceTimeout);voiceTimeout=null;}
+        android.speech.SpeechRecognizer old=voiceRecognizer;voiceRecognizer=null;
+        if(old!=null){try{old.destroy();}catch(Exception ignored){}}
+        if(voiceMic!=null)voiceMic.setEnabled(true);
+    }
+    private void voiceFailure(android.speech.SpeechRecognizer source,String message){
+        if(voiceRecognizer!=source)return;
+        stopVoiceRecognition();if(voiceStatus!=null)voiceStatus.setText(message+" Введите команду или выберите кнопку.");
+    }
+    private void beginVoiceRecognition(){
+        if(voiceDialog==null||!voiceDialog.isShowing()||!parkedForSettings()||voiceRecognizer!=null)return;
+        try{
+            final android.speech.SpeechRecognizer recognizer=Build.VERSION.SDK_INT>=31&&android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
+                ?android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this):android.speech.SpeechRecognizer.createSpeechRecognizer(this);
+            voiceRecognizer=recognizer;voiceMic.setEnabled(false);voiceStatus.setText("Слушаю…");
+            recognizer.setRecognitionListener(new android.speech.RecognitionListener(){
+                public void onReadyForSpeech(Bundle p){}
+                public void onBeginningOfSpeech(){}
+                public void onRmsChanged(float rms){}
+                public void onBufferReceived(byte[] buffer){}
+                public void onEndOfSpeech(){if(voiceRecognizer==recognizer&&voiceStatus!=null)voiceStatus.setText("Распознаю…");}
+                public void onError(int error){voiceFailure(recognizer,"Голос недоступен ("+error+").");}
+                public void onResults(Bundle results){
+                    if(voiceRecognizer!=recognizer)return;
+                    ArrayList<String> heard=results==null?null:results.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
+                    if(heard==null||heard.isEmpty()){voiceFailure(recognizer,"Команда не распознана.");return;}
+                    stopVoiceRecognition();
+                    if(voiceText!=null&&voiceStatus!=null){voiceText.setText(heard.get(0));voiceStatus.setText("Проверьте команду и нажмите «Выполнить».");}
+                }
+                public void onPartialResults(Bundle partial){}
+                public void onEvent(int type,Bundle params){}
+            });
+            Intent i=new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE,"ru-RU");
+            i.putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE,true);
+            i.putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS,1);
+            // The recognition service may use the network; only a deliberate mic tap starts it.
+            voiceTimeout=()->voiceFailure(recognizer,"Истекло время распознавания.");
+            ui.postDelayed(voiceTimeout,15000);
+            recognizer.startListening(i);
+        }catch(Exception e){stopVoiceRecognition();if(voiceStatus!=null)voiceStatus.setText("Распознавание недоступно. Введите команду или выберите кнопку.");}
     }
     private void handleVoice(String heard){
         if(!parkedForSettings())return;
@@ -2353,6 +2440,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
         super.onRequestPermissionsResult(request,permissions,results);
+        if(request==VOICE_PERMISSION){if(results.length>0&&results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED)beginVoiceRecognition();else if(voiceStatus!=null)voiceStatus.setText("Микрофон не разрешён. Введите команду или выберите кнопку.");return;}
         if(request==EXPORT && exportFile!=null)saveDirect(exportFile);
         if(request==GPS_SPEED_PERMISSION&&checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED&&foreground)startSpeedGps();
         if(request==GPS_PERMISSION&&checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED&&foreground)startCircuit();
@@ -2413,6 +2501,6 @@ public final class MainActivity extends Activity {
         });
     }
     @Override protected void onResume(){super.onResume();foreground=true;if(cloud!=null)cloud.retry();if(recording){if(carInfoUntil!=0)note("marker","CARINFO_RETURN");else note("marker","AUTO_APP_FOREGROUND");startSpeedGps();}carInfoUntil=0;}
-    @Override protected void onStop(){foreground=false;stopSpeedGps();stopCircuit();if(recording){note("marker",SystemClock.elapsedRealtime()<carInfoUntil?"CARINFO_BACKGROUND":"AUTO_APP_BACKGROUND");}/* pending initialization continues after ordinary minimization */super.onStop();}
-    @Override protected void onDestroy(){if(cloud!=null)cloud.close();stopSpeedGps();stopCircuit();ui.removeCallbacks(tick);if(recording||(busy&&status.equals("Подготовка")))end("destroy");stopRecordingGuard();snapshotDisk.shutdown();ipc.shutdown();disk.execute(()->{drain();close();});disk.shutdown();super.onDestroy();}
+    @Override protected void onStop(){if(voiceDialog!=null)voiceDialog.dismiss();stopVoiceRecognition();foreground=false;stopSpeedGps();stopCircuit();if(recording){note("marker",SystemClock.elapsedRealtime()<carInfoUntil?"CARINFO_BACKGROUND":"AUTO_APP_BACKGROUND");}/* pending initialization continues after ordinary minimization */super.onStop();}
+    @Override protected void onDestroy(){if(voiceDialog!=null)voiceDialog.dismiss();stopVoiceRecognition();if(cloud!=null)cloud.close();stopSpeedGps();stopCircuit();ui.removeCallbacks(tick);if(recording||(busy&&status.equals("Подготовка")))end("destroy");stopRecordingGuard();snapshotDisk.shutdown();ipc.shutdown();disk.execute(()->{drain();close();});disk.shutdown();super.onDestroy();}
 }
