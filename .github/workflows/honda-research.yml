@@ -1,4 +1,4 @@
-name: Honda Performance 2.1.5 Update verification
+name: Honda Performance 2.2.0 Assistant and update indicator
 on:
   push:
     branches: [honda-connected-2.1]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   build:
-    if: ${{ !startsWith(github.event.head_commit.message, 'Publish Honda Performance 2.1.5') }}
+    if: ${{ !startsWith(github.event.head_commit.message, 'Publish Honda Performance 2.2.0') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,29 +24,51 @@ jobs:
           SDK="$ANDROID_HOME/platforms/android-34/android.jar"
           BT="$ANDROID_HOME/build-tools/34.0.0"
           SRC="civic-can-logger/app/src/main"
-          mkdir -p build/classes build/dex build/res/drawable
+          mkdir -p build/classes build/dex build/res/drawable build/voice build/native/lib build/native/assets/licenses
+          curl --fail --location --retry 3 https://repo.maven.apache.org/maven2/com/alphacephei/vosk-android/0.3.47/vosk-android-0.3.47.aar -o build/voice/vosk.aar
+          curl --fail --location --retry 3 https://repo.maven.apache.org/maven2/net/java/dev/jna/jna/5.13.0/jna-5.13.0.aar -o build/voice/jna.aar
+          unzip -p build/voice/vosk.aar classes.jar > build/voice/vosk.jar
+          unzip -p build/voice/jna.aar classes.jar > build/voice/jna.jar
+          python3 - <<'PY'
+          import zipfile,pathlib
+          for name in ('vosk','jna'):
+              with zipfile.ZipFile('build/voice/'+name+'.aar') as z:
+                  for n in z.namelist():
+                      if n.startswith(('jni/arm64-v8a/','jni/armeabi-v7a/')) and n.endswith('.so'):
+                          out=pathlib.Path('build/native/lib')/n.split('/',1)[1]
+                          out.parent.mkdir(parents=True,exist_ok=True)
+                          data=z.read(n)
+                          if out.exists() and out.read_bytes()!=data: raise RuntimeError('Conflicting native library '+str(out))
+                          out.write_bytes(data)
+          for abi in ('arm64-v8a','armeabi-v7a'):
+              for lib in ('libvosk.so','libjnidispatch.so'):
+                  assert pathlib.Path('build/native/lib',abi,lib).is_file(), (abi,lib)
+          PY
+          curl --fail --location --retry 3 https://www.apache.org/licenses/LICENSE-2.0.txt -o build/native/assets/licenses/Apache-2.0.txt
+          printf '%s\n' 'Vosk Android 0.3.47, Alpha Cephei, Apache 2.0, https://github.com/alphacep/vosk-api' 'JNA 5.13.0, dual LGPL-2.1-or-later / Apache 2.0, https://github.com/java-native-access/jna' 'Russian model vosk-model-small-ru-0.22, Apache 2.0, https://alphacephei.com/vosk/models' > build/native/assets/licenses/Honda-Voice.txt
           python3 -c 'import pathlib; p=pathlib.Path("civic-can-logger/app/src/main/AndroidManifest.xml"); pathlib.Path("build/AndroidManifest.xml").write_text(p.read_text().replace("<manifest ", "<manifest package=\x22ru.civiccan.logger.track\x22 ", 1).replace("android:name=\x22.MainActivity\x22", "android:name=\x22ru.civiccan.logger.MainActivity\x22").replace("android:label=\x22Honda Performance\x22","android:label=\x22Honda Performance\x22 android:icon=\x22@drawable/sport_icon\x22"))'
           printf '%s' '<shape xmlns:android="http://schemas.android.com/apk/res/android"><solid android:color="#000000"/></shape>' > build/res/drawable/sport_icon.xml
-          javac -encoding UTF-8 --release 8 -classpath "$SDK" -d build/classes $(find "$SRC/java" -name '*.java')
+          javac -encoding UTF-8 --release 8 -classpath "$SDK:build/voice/vosk.jar:build/voice/jna.jar" -d build/classes $(find "$SRC/java" -name '*.java')
           jar cf build/classes.jar -C build/classes .
-          "$BT/d8" --release --min-api 23 --lib "$SDK" --output build/dex build/classes.jar
+          "$BT/d8" --release --min-api 23 --lib "$SDK" --output build/dex build/classes.jar build/voice/vosk.jar build/voice/jna.jar
           "$BT/aapt2" compile --dir build/res -o build/compiled.zip
-          "$BT/aapt2" link -I "$SDK" --manifest build/AndroidManifest.xml --min-sdk-version 23 --target-sdk-version 32 --version-code 215 --version-name 2.1.5 -o build/base.apk build/compiled.zip
+          "$BT/aapt2" link -I "$SDK" --manifest build/AndroidManifest.xml --min-sdk-version 23 --target-sdk-version 32 --version-code 220 --version-name 2.2.0 -o build/base.apk build/compiled.zip
           (cd build/dex && zip -q -j ../base.apk classes*.dex)
+          (cd build/native && zip -qr ../base.apk lib assets)
           "$BT/aapt2" dump badging build/base.apk
           cp "$BT/lib/apksigner.jar" build/apksigner.jar
           cp "$BT/zipalign" build/zipalign
           cp "$BT/aapt2" build/aapt2
       - uses: actions/upload-artifact@v4
         with:
-          name: Honda-Performance-2.1.5-build-components
+          name: Honda-Performance-2.2.0-build-components
           path: |
             build/base.apk
             build/apksigner.jar
             build/zipalign
             build/aapt2
   publish:
-    if: ${{ startsWith(github.event.head_commit.message, 'Publish Honda Performance 2.1.5') }}
+    if: ${{ startsWith(github.event.head_commit.message, 'Publish Honda Performance 2.2.0') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -63,8 +85,11 @@ jobs:
           set -euo pipefail
           BT="$ANDROID_HOME/build-tools/34.0.0"
           APK="release/Honda-Performance.apk"
+          if [ -d release/parts-220 ]; then cat release/parts-220/part-* > "$APK"; fi
           sha256sum --check release/Honda-Performance.apk.sha256
           "$BT/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/honda-cert.txt
           grep -Fi 'Signer #1 certificate SHA-256 digest: 0c348f073640e675e8751d3b6d87b205b3b7fbe6a93489ba1202726d184d46c7' /tmp/honda-cert.txt
-          "$BT/aapt2" dump badging "$APK" | grep -F "package: name='ru.civiccan.logger.track' versionCode='215' versionName='2.1.5'"
-          gh release create honda-v2.1.5 "$APK" --target "$GITHUB_SHA" --title "Honda Performance 2.1.5 — Update verification" --notes "Small update verification release: UPDATE displays the installed version. Certificate compatibility and exact signer checks from 2.1.4 retained. Cloud sync, CAN and other functions unchanged." --latest
+          "$BT/aapt2" dump badging "$APK" | grep -F "package: name='ru.civiccan.logger.track' versionCode='220' versionName='2.2.0'"
+          curl --fail --location --retry 3 https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip -o /tmp/Honda-Voice-ru.zip
+          unzip -tq /tmp/Honda-Voice-ru.zip
+          gh release create honda-v2.2.0 "$APK" /tmp/Honda-Voice-ru.zip --target "$GITHUB_SHA" --title "Honda Performance 2.2.0 — Assistant and update indicator" --notes "Automatic metadata checks and red UPDATE indicator, Honda-themed dialogs, offline Russian speech recognition and local assistant. Install Honda-Voice-ru.zip once from the assistant screen; audio stays on-device. CAN and cloud sync unchanged." --latest

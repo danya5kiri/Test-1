@@ -49,11 +49,16 @@ public final class MainActivity extends Activity {
     private boolean updatePending=false, updateChecking=false;
     private HondaCloudSync cloud;
     private boolean releaseDownloading=false;
+    private boolean releaseChecking=false;
+    private String availableRelease="";
+    private long checkedReleaseAt=0L;
+    private android.net.ConnectivityManager.NetworkCallback releaseNetwork;
+    private final Runnable releasePoll=new Runnable(){public void run(){if(foreground&&!isFinishing()&&!isDestroyed()){checkRelease(false);ui.postDelayed(this,30L*60*1000);}}};
+    private final Runnable networkReleaseCheck=()->checkRelease(true);
+    private HondaOfflineVoice offlineVoice;
     private File releaseFile;
     private static final int VOICE_PERMISSION=86;
     private android.app.AlertDialog voiceDialog;
-    private android.speech.SpeechRecognizer voiceRecognizer;
-    private Runnable voiceTimeout;
     private TextView voiceStatus;
     private EditText voiceText;
     private Button voiceMic;
@@ -607,7 +612,7 @@ public final class MainActivity extends Activity {
     private Button btn(String s,Runnable r){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setOnClickListener(v->r.run());return b;}
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
-        cloud=new HondaCloudSync(this);
+        cloud=new HondaCloudSync(this);offlineVoice=new HondaOfflineVoice(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON|WindowManager.LayoutParams.FLAG_FULLSCREEN);
         immersive();
         restoreInitialLedger();applyTechnicalBaseline();restoreLastTrack();night=getPreferences(MODE_PRIVATE).getBoolean("night",true);cockpit=Math.max(0,Math.min(1,getPreferences(MODE_PRIVATE).getInt("cockpit",0)));
@@ -650,7 +655,7 @@ public final class MainActivity extends Activity {
             v.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(night?0x22ffffff:0x18000000),new NavTab(active),new android.graphics.drawable.ColorDrawable(0xffffffff)));
             if(v==theme){ThemeGlyph glyph=new ThemeGlyph(night,night?0xfff0f2f4:0xff20242b);v.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(night?0x22ffffff:0x18000000),glyph,new android.graphics.drawable.ColorDrawable(0xffffffff)));}
         }
-        navBar.setBackground(new NavRail());dashboard.invalidate();
+        navBar.setBackground(new NavRail());showUpdateDot();dashboard.invalidate();
     }
     private final class NavTab extends android.graphics.drawable.Drawable {
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);final boolean active;
@@ -681,7 +686,39 @@ public final class MainActivity extends Activity {
         @Override public void setColorFilter(ColorFilter f){p.setColorFilter(f);}
         @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
     }
-    private android.app.AlertDialog.Builder dialog(){return new android.app.AlertDialog.Builder(this,night?android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK:android.app.AlertDialog.THEME_DEVICE_DEFAULT_LIGHT);}
+    private android.graphics.drawable.GradientDrawable hondaPanel(int fill,int outline,int radius){
+        android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();bg.setColor(fill);bg.setCornerRadius(dp(radius));bg.setStroke(dp(1),outline);return bg;
+    }
+    private void styleDialogContents(View v){
+        int body=night?0xffe6e9ee:0xff20252d,accent=night?0xffff344c:0xffc91632;
+        if(v instanceof EditText){
+            EditText e=(EditText)v;e.setTextColor(body);e.setHintTextColor(night?0xff9a9da8:0xff606873);
+            e.setBackground(hondaPanel(night?0xff19191e:0xfff0f0f3,night?0xff76313e:0xffc9a5ad,5));e.setPadding(dp(12),dp(10),dp(12),dp(10));
+        }else if(v instanceof Button){
+            Button b=(Button)v;b.setTextColor(accent);b.setTypeface(Typeface.create("sans-serif-condensed",Typeface.BOLD));
+            b.setAllCaps(false);b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(night?0x33ff344c:0x25c91632),hondaPanel(night?0xff1a1519:0xfff7f2f3,night?0xff58323a:0xffdfb8bf,4),null));
+        }else if(v instanceof TextView){
+            TextView t=(TextView)v;t.setTextColor(body);
+            if(t.getId()==getResources().getIdentifier("alertTitle","id","android")){
+                t.setTextColor(accent);t.setTypeface(Typeface.create("sans-serif-condensed",Typeface.BOLD));t.setTextSize(20);
+            }
+        }
+        if(v instanceof android.view.ViewGroup){android.view.ViewGroup g=(android.view.ViewGroup)v;for(int i=0;i<g.getChildCount();i++)styleDialogContents(g.getChildAt(i));}
+    }
+    private void styleDialog(android.app.AlertDialog d){
+        android.view.Window w=d.getWindow();if(w==null)return;
+        w.setBackgroundDrawable(hondaPanel(night?0xff101015:0xfffafafa,night?0xffa41138:0xffd21c3d,7));
+        View decor=w.getDecorView();styleDialogContents(decor);
+        ListView list=d.getListView();if(list!=null)list.setSelector(new android.graphics.drawable.ColorDrawable(night?0x33ff344c:0x20c91632));
+    }
+    private final class HondaDialogBuilder extends android.app.AlertDialog.Builder{
+        HondaDialogBuilder(){super(MainActivity.this,MainActivity.this.night?android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK:android.app.AlertDialog.THEME_DEVICE_DEFAULT_LIGHT);}
+        @Override public android.app.AlertDialog create(){
+            android.app.AlertDialog d=super.create();d.setOnShowListener(x->styleDialog(d));return d;
+        }
+        @Override public android.app.AlertDialog show(){android.app.AlertDialog d=create();d.show();return d;}
+    }
+    private android.app.AlertDialog.Builder dialog(){return new HondaDialogBuilder();}
     private void immersive(){getWindow().getDecorView().setSystemUiVisibility(5894);}
     @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)immersive();}
     private void showMenu(){
@@ -1491,7 +1528,7 @@ public final class MainActivity extends Activity {
             poly(c,red,12,10,23,10,8,39,0,39);poly(c,red,29,10,40,10,25,39,15,39);
             l(c,"HONDA | Performance 2.0",47,25,20,ink,true);l(c,"CIVIC FK7   /   "+(page==1?"TRIP":page==2?"DIAGNOSTICS":page==4?"FUEL":page==5?"LOGS":(page==6||page==11)?"TRACK":page==7?"TECHNICAL":page==8?"BOOST":page==9?"OEM CHANNELS":page==10?"DEEP TELEMETRY":"MODULES"),49,46,12,muted,true);
             text(c,recording?"● REC":"● STANDBY",977,28,17,recording?accent:muted,true,Paint.Align.RIGHT);
-            text(c,"2.1.5   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
+            text(c,"2.2.0   /   READ ONLY",977,45,11,muted,false,Paint.Align.RIGHT);line(c,12,53,988,53,edge,1);line(c,12,53,285,53,red,2);
             }
             if(page==0){
                 typeR(c,rpmOk,speedOk,rev,vel);
@@ -1543,10 +1580,49 @@ public final class MainActivity extends Activity {
     private int ownVersion(){
         try{return getPackageManager().getPackageInfo(getPackageName(),0).versionCode;}catch(Exception e){return -1;}
     }
+    private final class ReleaseDot extends android.graphics.drawable.Drawable{
+        private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+        @Override public void draw(Canvas c){Rect b=getBounds();float x=b.right-dp(10),y=b.top+dp(10);p.setColor(night?0xff101015:0xfff4f4f6);c.drawCircle(x,y,dp(6),p);p.setColor(0xffff163f);c.drawCircle(x,y,dp(4),p);}
+        @Override public void setAlpha(int a){}@Override public void setColorFilter(ColorFilter f){}@Override public int getOpacity(){return PixelFormat.TRANSLUCENT;}
+    }
+    private void showUpdateDot(){
+        if(update==null)return;boolean has=HondaReleaseClient.newer(availableRelease,version(getPackageName()));
+        update.setForeground(has?new ReleaseDot():null);
+        update.setContentDescription(has?"UPDATE. Доступно обновление "+availableRelease:"UPDATE");
+    }
+    private void checkRelease(boolean networkEvent){
+        if(!foreground||isFinishing()||isDestroyed()||releaseDownloading)return;
+        if(releaseChecking){if(networkEvent){ui.removeCallbacks(networkReleaseCheck);ui.postDelayed(networkReleaseCheck,5000);}return;}
+        long now=SystemClock.elapsedRealtime();
+        if(checkedReleaseAt!=0&&now-checkedReleaseAt<(networkEvent?2500:60000))return;
+        checkedReleaseAt=now;releaseChecking=true;
+        new Thread(()->{
+            String latest=null;try{latest=HondaReleaseClient.latestVersion();}catch(Exception ignored){}
+            final String v=latest;
+            ui.post(()->{releaseChecking=false;if(isFinishing()||isDestroyed())return;if(v!=null){availableRelease=v;showUpdateDot();}});
+        },"honda-release-check").start();
+    }
+    private void watchReleaseNetwork(){
+        ui.removeCallbacks(releasePoll);ui.post(releasePoll);
+        if(releaseNetwork!=null)return;
+        try{
+            android.net.ConnectivityManager cm=(android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);if(cm==null)return;
+            android.net.ConnectivityManager.NetworkCallback cb=new android.net.ConnectivityManager.NetworkCallback(){
+                @Override public void onAvailable(android.net.Network n){ui.removeCallbacks(networkReleaseCheck);ui.postDelayed(networkReleaseCheck,3000);}
+            };
+            if(Build.VERSION.SDK_INT>=24)cm.registerDefaultNetworkCallback(cb);
+            else cm.registerNetworkCallback(new android.net.NetworkRequest.Builder().addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build(),cb);
+            releaseNetwork=cb;
+        }catch(Exception ignored){}
+    }
+    private void unwatchReleaseNetwork(){
+        ui.removeCallbacks(releasePoll);ui.removeCallbacks(networkReleaseCheck);
+        if(releaseNetwork!=null){try{android.net.ConnectivityManager cm=(android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);if(cm!=null)cm.unregisterNetworkCallback(releaseNetwork);}catch(Exception ignored){}releaseNetwork=null;}
+    }
     private void requestUpdate(){
         if(updatePending||updateChecking||releaseDownloading)return;
         if(!parkedForSettings()){Toast.makeText(this,"Обновление только на стоянке",Toast.LENGTH_LONG).show();return;}
-        dialog().setTitle("UPDATE • "+version(getPackageName())).setItems(new String[]{"Проверить и скачать с GitHub","Выбрать APK из загрузок"},(d,i)->{
+        dialog().setTitle("UPDATE • "+version(getPackageName())).setItems(new String[]{HondaReleaseClient.newer(availableRelease,version(getPackageName()))?"Скачать "+availableRelease+" с GitHub":"Проверить и скачать с GitHub","Выбрать APK из загрузок"},(d,i)->{
             if(i==0)downloadRelease();else{releaseFile=null;requestInstall();}
         }).setNegativeButton("Отмена",null).show();
     }
@@ -1596,6 +1672,8 @@ public final class MainActivity extends Activity {
             File dir=new File(getFilesDir(),"update"),f=new File(dir,"github-download.apk");String version=null,error=null;
             try{
                 if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Нет папки обновления");
+                String latest=HondaReleaseClient.latestVersion();
+                if(!HondaReleaseClient.newer(latest,MainActivity.this.version(getPackageName()))){ui.post(()->{availableRelease=latest;showUpdateDot();});throw new IOException("Установлена актуальная версия");}
                 HondaReleaseClient.fetch(f);version=checkedUpdateVersion(f);
             }catch(Exception e){error=e.getMessage();f.delete();}
             final String v=version,problem=error;
@@ -1697,7 +1775,7 @@ public final class MainActivity extends Activity {
                 File[] old=dir.listFiles((d,n)->n.endsWith(".txt"));if(old!=null){Arrays.sort(old,Comparator.comparingLong(File::lastModified));for(int i=0;i<old.length-4;i++)old[i].delete();}
                 currentFile=new File(dir,"Civic-CAN-"+new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date())+".txt");
                 writer=new BufferedOutputStream(new FileOutputStream(currentFile));written=0;
-                JSONObject h=row("session");h.put("app","Honda Performance 2.1.5 Read Only");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
+                JSONObject h=row("session");h.put("app","Honda Performance 2.2.0 Read Only");h.put("model",Build.MODEL);h.put("android",Build.VERSION.RELEASE);h.put("service",version("com.syu.ms"));h.put("can_app",version("com.syu.canbus"));h.put("mode","auto recording; subscription only; module 7 + module 12 metadata");h.put("auto_markers",true);h.put("max_duration_ms",DURATION);h.put("max_log_bytes",LIMIT);write(h.toString());writer.flush();
                 ui.post(()->{if(generation.get()!=g||isFinishing())return;recording=true;startRecordingGuard();bind(g);if(foreground)startSpeedGps();});
             }catch(Exception e){close();ui.post(()->{busy=false;status="Ошибка файла: "+e.getClass().getSimpleName();});}
         });
@@ -1925,11 +2003,11 @@ public final class MainActivity extends Activity {
         if(voiceDialog!=null&&voiceDialog.isShowing())return;
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(20),dp(8),dp(20),dp(4));
-        voiceStatus=txt("Выберите команду или произнесите её. Голос зависит от сервиса TEYES и может использовать интернет.",14,night?0xffeeeeee:0xff222222);
+        voiceStatus=txt(offlineVoice.ready()?"HONDA ASSISTANT • русский офлайн. Спросите про масло, пробег, поездку или откройте нужный раздел.":"HONDA ASSISTANT • текст доступен сразу. Для автономного голоса установите русский пакет один раз.",14,night?0xffeeeeee:0xff222222);
         panel.addView(voiceStatus);
         voiceText=new EditText(this);voiceText.setSingleLine(true);voiceText.setHint("Например: заправка 30 литров");
         panel.addView(voiceText,new LinearLayout.LayoutParams(-1,-2));
-        voiceMic=btn("Говорить",this::requestVoiceRecognition);
+        voiceMic=btn(offlineVoice.ready()?"Говорить • OFFLINE":offlineVoice.installing()?"Пакет устанавливается…":"Установить офлайн-голос (~45 МБ)",this::requestVoiceRecognition);
         panel.addView(voiceMic,new LinearLayout.LayoutParams(-1,-2));
         String[] commands={"Спидометр","Трек","Технический раздел","Заправка"};
         for(int row=0;row<2;row++){
@@ -1942,7 +2020,7 @@ public final class MainActivity extends Activity {
             panel.addView(strip);
         }
         ScrollView scroll=new ScrollView(this);scroll.addView(panel);
-        final android.app.AlertDialog d=dialog().setTitle("TOOLS • команды").setView(scroll)
+        final android.app.AlertDialog d=dialog().setTitle("HONDA ASSISTANT").setView(scroll)
             .setNegativeButton("Закрыть",null).setPositiveButton("Выполнить",null).create();
         voiceDialog=d;
         d.setOnDismissListener(ignored->{if(voiceDialog==d){stopVoiceRecognition();voiceDialog=null;voiceText=null;voiceStatus=null;voiceMic=null;}});
@@ -1954,68 +2032,53 @@ public final class MainActivity extends Activity {
             d.dismiss();handleVoice(command);
         });
     }
+    private HondaOfflineVoice.Listener voiceFeedback(boolean installation){
+        final android.app.AlertDialog owner=voiceDialog;
+        return new HondaOfflineVoice.Listener(){
+            private boolean valid(){return owner!=null&&voiceDialog==owner&&owner.isShowing()&&!isFinishing()&&!isDestroyed();}
+            public void status(String m){if(valid())voiceStatus.setText(m);}
+            public void result(String text){if(!valid())return;voiceMic.setEnabled(true);
+                if(installation){voiceMic.setText("Говорить • OFFLINE");voiceStatus.setText("Русский голос установлен. Сеть и Google больше не нужны для распознавания.");}
+                else{voiceText.setText(text);voiceStatus.setText("Проверьте команду и нажмите «Выполнить».");}}
+            public void error(String m){if(valid()){voiceMic.setEnabled(true);voiceMic.setText(offlineVoice.ready()?"Говорить • OFFLINE":"Установить офлайн-голос (~45 МБ)");voiceStatus.setText(m);}}
+        };
+    }
     private void requestVoiceRecognition(){
-        if(voiceDialog==null||!voiceDialog.isShowing()||!parkedForSettings())return;
-        if(voiceRecognizer!=null)return;
-        try{
-            if(!android.speech.SpeechRecognizer.isRecognitionAvailable(this)&&
-                !(Build.VERSION.SDK_INT>=31&&android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this))){
-                voiceStatus.setText("Распознавание речи недоступно. Введите команду или выберите кнопку.");return;
-            }
-        }catch(Exception e){voiceStatus.setText("Распознавание речи недоступно. Введите команду или выберите кнопку.");return;}
+        if(voiceDialog==null||!voiceDialog.isShowing()||!parkedForSettings()||offlineVoice==null)return;
+        if(offlineVoice.installing()){voiceStatus.setText("Установка голосового пакета продолжается…");return;}
+        if(!offlineVoice.ready()){
+            dialog().setTitle("Автономный голос").setMessage("Однократно загрузить русскую модель (~45 МБ) из GitHub? После установки распознавание выполняется только на устройстве; аудио не сохраняется и не передаётся.").setNegativeButton("Отмена",null).setPositiveButton("Установить",(d,w)->{
+                if(voiceDialog!=null&&voiceDialog.isShowing()&&parkedForSettings()){voiceMic.setEnabled(false);offlineVoice.install(voiceFeedback(true));}
+            }).show();return;
+        }
         if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
             requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},VOICE_PERMISSION);return;
         }
         beginVoiceRecognition();
     }
     private void stopVoiceRecognition(){
-        if(voiceTimeout!=null){ui.removeCallbacks(voiceTimeout);voiceTimeout=null;}
-        android.speech.SpeechRecognizer old=voiceRecognizer;voiceRecognizer=null;
-        if(old!=null){try{old.destroy();}catch(Exception ignored){}}
+        if(offlineVoice!=null)offlineVoice.cancel();
         if(voiceMic!=null)voiceMic.setEnabled(true);
     }
-    private void voiceFailure(android.speech.SpeechRecognizer source,String message){
-        if(voiceRecognizer!=source)return;
-        stopVoiceRecognition();if(voiceStatus!=null)voiceStatus.setText(message+" Введите команду или выберите кнопку.");
-    }
     private void beginVoiceRecognition(){
-        if(voiceDialog==null||!voiceDialog.isShowing()||!parkedForSettings()||voiceRecognizer!=null)return;
-        try{
-            final android.speech.SpeechRecognizer recognizer=Build.VERSION.SDK_INT>=31&&android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
-                ?android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this):android.speech.SpeechRecognizer.createSpeechRecognizer(this);
-            voiceRecognizer=recognizer;voiceMic.setEnabled(false);voiceStatus.setText("Слушаю…");
-            recognizer.setRecognitionListener(new android.speech.RecognitionListener(){
-                public void onReadyForSpeech(Bundle p){}
-                public void onBeginningOfSpeech(){}
-                public void onRmsChanged(float rms){}
-                public void onBufferReceived(byte[] buffer){}
-                public void onEndOfSpeech(){if(voiceRecognizer==recognizer&&voiceStatus!=null)voiceStatus.setText("Распознаю…");}
-                public void onError(int error){voiceFailure(recognizer,"Голос недоступен ("+error+").");}
-                public void onResults(Bundle results){
-                    if(voiceRecognizer!=recognizer)return;
-                    ArrayList<String> heard=results==null?null:results.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
-                    if(heard==null||heard.isEmpty()){voiceFailure(recognizer,"Команда не распознана.");return;}
-                    stopVoiceRecognition();
-                    if(voiceText!=null&&voiceStatus!=null){voiceText.setText(heard.get(0));voiceStatus.setText("Проверьте команду и нажмите «Выполнить».");}
-                }
-                public void onPartialResults(Bundle partial){}
-                public void onEvent(int type,Bundle params){}
-            });
-            Intent i=new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE,"ru-RU");
-            i.putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE,true);
-            i.putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS,1);
-            // The recognition service may use the network; only a deliberate mic tap starts it.
-            voiceTimeout=()->voiceFailure(recognizer,"Истекло время распознавания.");
-            ui.postDelayed(voiceTimeout,15000);
-            recognizer.startListening(i);
-        }catch(Exception e){stopVoiceRecognition();if(voiceStatus!=null)voiceStatus.setText("Распознавание недоступно. Введите команду или выберите кнопку.");}
+        if(voiceDialog==null||!voiceDialog.isShowing()||!parkedForSettings()||offlineVoice==null||offlineVoice.installing()||offlineVoice.listening())return;
+        voiceMic.setEnabled(false);voiceStatus.setText("Подготовка микрофона…");offlineVoice.listen(voiceFeedback(false));
     }
+    private void assistantAnswer(String answer){dialog().setTitle("HONDA ASSISTANT").setMessage(answer).setPositiveButton("ОК",null).show();}
     private void handleVoice(String heard){
         if(!parkedForSettings())return;
         String t=heard.toLowerCase(new Locale("ru","RU")).replace('ё','е').trim();
         t=t.replaceFirst("^(honda performance|хонда перформанс|хонда|honda)[, ]+","").trim();
+        if(t.matches(".*(сколько|остаток|ресурс|замен|когда).*масл.*")||t.matches(".*масл.*(сколько|остаток|ресурс|замен|когда).*")){
+            assistantAnswer("До плановой замены масла: "+oilLabel()+". Это расчёт по введённому сервисному интервалу, не показатель датчика.");return;}
+        if(t.matches(".*(какой|сколько|покажи|общий).*пробег.*")||t.equals("пробег")){
+            assistantAnswer("Расчётный пробег: "+fmt(currentOdoEstimate(),0)+" км. Сверьте со штатным одометром.");return;}
+        if(t.matches(".*(статус|проверка).*запис.*")||t.matches(".*(запись|логи).*(идет|работает).*")){
+            assistantAnswer((recording?"Запись CAN активна.":"Запись CAN не активна.")+" Событий: "+events.get()+".\nGitHub: "+(cloud==null?"не подключён":cloud.status()));return;}
+        if(t.matches(".*(поездк|статистик).*")){showStats();return;}
+        if(t.matches(".*(наддув|буст|boost|давление турбины).*")){assistantAnswer("Давление наддува пока не подтверждено по CAN. Не показываю предположения как данные датчика.");return;}
+        if(t.matches(".*(температур).*")){assistantAnswer("Температура охлаждающей жидкости пока не подтверждена по этому CAN-адаптеру.");return;}
+        if(t.matches(".*(обновлен|апдейт).*")){requestUpdate();return;}
         if(t.matches("(включи |открой |покажи )?(режим )?(трек|track)")){selectPage(6);return;}
         if(t.matches("(включи |открой |покажи )?(спидометр|tools|приборы)")){selectPage(0);return;}
         if(t.matches("(включи |открой |покажи )?(технический раздел|техническое обслуживание|technical)")){selectPage(7);return;}
@@ -2035,7 +2098,7 @@ public final class MainActivity extends Activity {
             if(Double.isFinite(amount)&&amount>0&&amount<=150){addFuel(amount);return;}
             showFuel();return;
         }
-        Toast.makeText(this,"Команда не распознана",Toast.LENGTH_SHORT).show();
+        assistantAnswer("Пока я понимаю команды: спидометр, трек, результаты, дневной и ночной режим, заправка, пробег, остаток масла, статистика поездки, статус записи и обновления. Команда не распознана.");
     }
     private void showCloudSettings(){
         if(recording&&(lastSpeedTime==0||SystemClock.elapsedRealtime()-lastSpeedTime>2000||speedEstimate!=0)){Toast.makeText(this,"Настройка только на стоянке",Toast.LENGTH_LONG).show();return;}
@@ -2443,6 +2506,7 @@ public final class MainActivity extends Activity {
     }
     private final Runnable tick=this::refresh;
     private void refresh(){
+        if(voiceDialog!=null&&voiceDialog.isShowing()&&!parkedForSettings())voiceDialog.dismiss();
         state.setText(status+"  |  Событий: "+events.get()+"  |  Кодов: "+live.size()+"  |  Потерь: "+drops.get());
         start.setEnabled(!busy);stop.setEnabled(!snapshotBusy&&!shareBusy&&(recording||!busy));stop.setText(snapshotBusy?"SAVING…":recording?"STOP":(busy?"SAVING…":"LOGS"));marker.setEnabled(recording);save.setEnabled(!busy);
         sampleGraphs();if(page==4)refreshVisualFuel();updateCircuitState();sampleAndroidBattery();if(recording&&SystemClock.elapsedRealtime()>=nextFuelCheckpoint){nextFuelCheckpoint=SystemClock.elapsedRealtime()+15000;checkpointFuel(false);}dashboard.invalidate();
@@ -2524,7 +2588,7 @@ public final class MainActivity extends Activity {
             });
         });
     }
-    @Override protected void onResume(){super.onResume();foreground=true;if(cloud!=null)cloud.retry();if(recording){if(carInfoUntil!=0)note("marker","CARINFO_RETURN");else note("marker","AUTO_APP_FOREGROUND");startSpeedGps();}carInfoUntil=0;}
-    @Override protected void onStop(){if(voiceDialog!=null)voiceDialog.dismiss();stopVoiceRecognition();foreground=false;stopSpeedGps();stopCircuit();if(recording){note("marker",SystemClock.elapsedRealtime()<carInfoUntil?"CARINFO_BACKGROUND":"AUTO_APP_BACKGROUND");}/* pending initialization continues after ordinary minimization */super.onStop();}
-    @Override protected void onDestroy(){if(voiceDialog!=null)voiceDialog.dismiss();stopVoiceRecognition();if(cloud!=null)cloud.close();stopSpeedGps();stopCircuit();ui.removeCallbacks(tick);if(recording||(busy&&status.equals("Подготовка")))end("destroy");stopRecordingGuard();snapshotDisk.shutdown();ipc.shutdown();disk.execute(()->{drain();close();});disk.shutdown();super.onDestroy();}
+    @Override protected void onResume(){super.onResume();foreground=true;watchReleaseNetwork();if(cloud!=null)cloud.retry();if(recording){if(carInfoUntil!=0)note("marker","CARINFO_RETURN");else note("marker","AUTO_APP_FOREGROUND");startSpeedGps();}carInfoUntil=0;}
+    @Override protected void onStop(){if(voiceDialog!=null)voiceDialog.dismiss();stopVoiceRecognition();unwatchReleaseNetwork();foreground=false;stopSpeedGps();stopCircuit();if(recording){note("marker",SystemClock.elapsedRealtime()<carInfoUntil?"CARINFO_BACKGROUND":"AUTO_APP_BACKGROUND");}/* pending initialization continues after ordinary minimization */super.onStop();}
+    @Override protected void onDestroy(){if(voiceDialog!=null)voiceDialog.dismiss();stopVoiceRecognition();unwatchReleaseNetwork();if(offlineVoice!=null)offlineVoice.close();if(cloud!=null)cloud.close();stopSpeedGps();stopCircuit();ui.removeCallbacks(tick);if(recording||(busy&&status.equals("Подготовка")))end("destroy");stopRecordingGuard();snapshotDisk.shutdown();ipc.shutdown();disk.execute(()->{drain();close();});disk.shutdown();super.onDestroy();}
 }
