@@ -8,9 +8,11 @@ public final class WheelMotionTest {
         require(a>0&&m.hasMoved(),"positive motion");
         m.update(120,50,true);float b=m.angle();
         require(b-a>a,"accelerates");
-        m.update(160,0,true);require(m.angle()==b&&m.blur()==0,"freezes at zero");
-        m.update(200,100,false);require(m.angle()==b,"stale speed freeze");
-        m.pause();m.update(10000,100,true);require(m.angle()==b,"no catch-up when page hidden");
+        m.update(160,0,true);require(m.angle()==0&&m.blur()==0&&!m.hasMoved(),"original artwork after stopping");
+        m.update(200,100,false);require(m.angle()==0&&!m.hasMoved(),"stale speed restores original");
+        m.pause();m.update(10000,100,true);require(m.angle()==0&&!m.hasMoved(),"no catch-up when page hidden");
+        m.update(10040,20,true);require(m.hasMoved(),"resumes after pause");
+        m.update(10080,Float.NaN,true);require(m.angle()==0&&!m.hasMoved(),"invalid speed restores original");
         require(WheelMotion.blurForSpeed(100)>WheelMotion.blurForSpeed(30),"speed blur");
         require(WheelMotion.revolutionsPerSecond(Float.NaN)==0,"invalid speed");
         double r=0;

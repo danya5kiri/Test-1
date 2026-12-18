@@ -1,4 +1,4 @@
-name: Honda Performance 2.2.2 Full wheel rotation and Technical cleanup
+name: Honda Performance 2.2.3 Restored wheel artwork and photographic motion
 on:
   push:
     branches: [honda-connected-2.1]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   build:
-    if: ${{ !startsWith(github.event.head_commit.message, 'Publish Honda Performance 2.2.2') }}
+    if: ${{ !startsWith(github.event.head_commit.message, 'Publish Honda Performance 2.2.3') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,8 +55,9 @@ jobs:
           jar cf build/classes.jar -C build/classes .
           "$BT/d8" --release --min-api 23 --lib "$SDK" --output build/dex build/classes.jar build/voice/vosk.jar build/voice/jna.jar
           "$BT/aapt2" compile --dir build/res -o build/compiled.zip
-          "$BT/aapt2" link -I "$SDK" --manifest build/AndroidManifest.xml --min-sdk-version 23 --target-sdk-version 32 --version-code 222 --version-name 2.2.2 -o build/base.apk build/compiled.zip
+          "$BT/aapt2" link -I "$SDK" --manifest build/AndroidManifest.xml --min-sdk-version 23 --target-sdk-version 32 --version-code 223 --version-name 2.2.3 -o build/base.apk build/compiled.zip
           (cd build/dex && zip -q -j ../base.apk classes*.dex)
+          cp "$SRC"/assets/wheel223_*.webp build/native/assets/
           (cd build/native && zip -qr ../base.apk lib assets)
           "$BT/aapt2" dump badging build/base.apk
           cp "$BT/lib/apksigner.jar" build/apksigner.jar
@@ -64,14 +65,14 @@ jobs:
           cp "$BT/aapt2" build/aapt2
       - uses: actions/upload-artifact@v4
         with:
-          name: Honda-Performance-2.2.2-build-components
+          name: Honda-Performance-2.2.3-build-components
           path: |
             build/base.apk
             build/apksigner.jar
             build/zipalign
             build/aapt2
   publish:
-    if: ${{ startsWith(github.event.head_commit.message, 'Publish Honda Performance 2.2.2') }}
+    if: ${{ startsWith(github.event.head_commit.message, 'Publish Honda Performance 2.2.3') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -88,11 +89,11 @@ jobs:
           set -euo pipefail
           BT="$ANDROID_HOME/build-tools/34.0.0"
           APK="release/Honda-Performance.apk"
-          if [ -d release/parts-222 ]; then cat release/parts-222/part-* > "$APK"; fi
+          if [ -d release/parts-223 ]; then cat release/parts-223/part-* > "$APK"; fi
           sha256sum --check release/Honda-Performance.apk.sha256
           "$BT/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/honda-cert.txt
           grep -Fi 'Signer #1 certificate SHA-256 digest: 0c348f073640e675e8751d3b6d87b205b3b7fbe6a93489ba1202726d184d46c7' /tmp/honda-cert.txt
-          "$BT/aapt2" dump badging "$APK" | grep -F "package: name='ru.civiccan.logger.track' versionCode='222' versionName='2.2.2'"
+          "$BT/aapt2" dump badging "$APK" | grep -F "package: name='ru.civiccan.logger.track' versionCode='223' versionName='2.2.3'"
           curl --fail --location --retry 3 https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip -o /tmp/Honda-Voice-ru.zip
           unzip -tq /tmp/Honda-Voice-ru.zip
-          gh release create honda-v2.2.2 "$APK" /tmp/Honda-Voice-ru.zip --target "$GITHUB_SHA" --title "Honda Performance 2.2.2 — Full wheel rotation and Technical cleanup" --notes "Full projected wheel face, including spoke tips, rim lip and tyre sidewall. Feather moved beyond rim, fixed red brake calipers and speed-linked blur. Removed two Technical captions under the car. Original assets, CAN logging, voice and GitHub sync preserved. No vehicle commands." --latest
+          gh release create honda-v2.2.3 "$APK" /tmp/Honda-Voice-ru.zip --target "$GITHUB_SHA" --title "Honda Performance 2.2.3 — Restored wheel artwork and photographic motion" --notes "Exact original car at zero or stale speed. Pre-rendered photographic wheel frames with stationary silhouette, fixed brake calipers, clean rim coverage and speed-linked blur. Technical cleanup retained. Original assets, CAN logging, voice and GitHub sync preserved. No vehicle commands." --latest

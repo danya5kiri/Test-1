@@ -18,7 +18,7 @@ final class WheelMotion {
     }
     void update(long now,float kmh,boolean fresh) {
         long dt=previousMs<0?0:now-previousMs;previousMs=now;
-        if(!fresh||!Float.isFinite(kmh)||kmh<=0f){blur=0;return;}
+        if(!fresh||!Float.isFinite(kmh)||kmh<=0f){angle=0;moved=false;blur=0;return;}
         if(dt>0&&dt<=200){
             angle=(angle+360.0*revolutionsPerSecond(kmh)*dt/1000.0)%360.0;
             moved=true;
@@ -28,5 +28,5 @@ final class WheelMotion {
     float angle(){return (float)angle;}
     float blur(){return blur;}
     boolean hasMoved(){return moved;}
-    void pause(){previousMs=-1;blur=0;}
+    void pause(){previousMs=-1;angle=0;moved=false;blur=0;}
 }
